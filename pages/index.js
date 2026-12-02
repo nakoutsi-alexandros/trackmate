@@ -1753,7 +1753,9 @@ ${table}
     const terms = q.split(/\s+/);
     return warehouseFilteredItems.filter(item => {
       const hay = [
-        item.serialNumber, item.model, displayStore(item), getMachineCategory(item),
+        item.serialNumber, item.model,
+        (item.store && item.store.trim()) ? item.store : (normalizeAction(item.action) === 'Καινούριο Μηχάνημα' ? 'Αποθήκη' : ''),
+        getMachineCategory(item),
         item.user, item.date, normalizeAction(item.action),
       ].filter(Boolean).join(' ').toLowerCase();
       return terms.every(t => hay.includes(t));
