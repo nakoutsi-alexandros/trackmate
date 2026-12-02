@@ -326,6 +326,7 @@ export default function Home() {
   const [inventoryCategoryFilter, setInventoryCategoryFilter] = useState('all');
   const [homeCategoryFilter, setHomeCategoryFilter] = useState('all');
   const [warehouseFilter, setWarehouseFilter] = useState('all');
+  const [warehouseSearch, setWarehouseSearch] = useState('');
   const [warehouseCategoryFilter, setWarehouseCategoryFilter] = useState('all');
   const [historyStoreCategoryFilter, setHistoryStoreCategoryFilter] = useState('all');
   const [sortOrder, setSortOrder] = useState('desc');
@@ -1737,13 +1738,27 @@ ${table}
     d.setHours(0,0,0,0);
     return (todayStart - d) > 7 * 86400000;
   });
-  const warehouseVisibleItems = warehouseFilter === 'new'
+  const warehouseFilteredItems = warehouseFilter === 'new'
     ? availableItems
     : warehouseFilter === 'repair'
       ? repairItems
       : warehouseFilter === 'shipped'
         ? shippedItems
         : warehouseItems;
+  // Ελεύθερη αναζήτηση: serial, model, κατάστημα, κατηγορία, χρήστης, ημ/νία, ενέργεια.
+  // Πολλοί όροι (κενά) = AND.
+  const warehouseVisibleItems = (() => {
+    const q = warehouseSearch.trim().toLowerCase();
+    if (!q) return warehouseFilteredItems;
+    const terms = q.split(/\s+/);
+    return warehouseFilteredItems.filter(item => {
+      const hay = [
+        item.serialNumber, item.model, displayStore(item), getMachineCategory(item),
+        item.user, item.date, normalizeAction(item.action),
+      ].filter(Boolean).join(' ').toLowerCase();
+      return terms.every(t => hay.includes(t));
+    });
+  })();
   const storeRows = storeDetailsList.length
     ? storeDetailsList
     : storesList.map(name => ({ name, phone: '', address: '', vat: '' }));
@@ -3096,8 +3111,13 @@ ${table}
             <button className={`stat-card stat-card-btn ${warehouseFilter==='repair'?'active':''}`} onClick={()=>setWarehouseFilter('repair')}><div className="stat-label">Σε επισκευή</div><div className="stat-val">{countOrDash(repairItems.length)}</div><div className="stat-sub">στην αποθήκη</div></button>
             <button className={`stat-card stat-card-btn ${warehouseFilter==='shipped'?'active':''}`} onClick={()=>setWarehouseFilter('shipped')}><div className="stat-label">Αποσταλμένα</div><div className="stat-val">{countOrDash(shippedItems.length)}</div><div className="stat-sub">έχουν φύγει</div></button>
           </div>
+          <div className="wh-search">
+            <input className="text-input" value={warehouseSearch} onChange={e=>setWarehouseSearch(e.target.value)}
+              placeholder="🔍 Αναζήτηση: serial, κωδικός, κατάστημα, κατηγορία, χρήστης..." />
+            {warehouseSearch && <button className="btn-clear" onClick={()=>setWarehouseSearch('')}>✕</button>}
+          </div>
           {loadingInv && <div className="loading">⏳ Φόρτωση...</div>}
-          {!loadingInv && warehouseVisibleItems.length === 0 && <div className="empty">{inventorySnapshotReady ? 'Δεν υπάρχουν μηχανήματα για αυτό το φίλτρο.' : 'Δεν έχει φορτωθεί αποθήκη ακόμα.'}</div>}
+          {!loadingInv && warehouseVisibleItems.length === 0 && <div className="empty">{warehouseSearch.trim() ? `Κανένα αποτέλεσμα για «${warehouseSearch.trim()}».` : (inventorySnapshotReady ? 'Δεν υπάρχουν μηχανήματα για αυτό το φίλτρο.' : 'Δεν έχει φορτωθεί αποθήκη ακόμα.')}</div>}
           {!loadingInv && warehouseVisibleItems.length > 0 && (
             <div className="dt-table desktop-only">
               <div className="dt-head">
@@ -5692,6 +5712,7 @@ ${table}
         .divider-or { text-align: center; color: var(--t4); font-size: 11px; margin: 8px 0; position: relative; }
         .divider-or::before, .divider-or::after { content: ''; position: absolute; top: 50%; width: 44%; height: 1px; background: var(--border2); }
         .divider-or::before { left: 0; } .divider-or::after { right: 0; }
+        .wh-search { display: flex; align-items: center; gap: 8px; margin: 12px 0 10px; }
         .settings-store-search { display: flex; align-items: center; gap: 8px; margin: 8px 0 10px; }
         .settings-store-layout { display: grid; grid-template-columns: minmax(220px, 0.8fr) minmax(280px, 1.2fr); gap: 12px; margin-top: 8px; align-items: start; }
         .settings-store-list { max-height: 300px; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--r); background: var(--glass); }
