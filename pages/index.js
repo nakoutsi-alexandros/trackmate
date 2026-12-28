@@ -3873,6 +3873,7 @@ ${table}
                 <div className="tk-subtitle">Αιτήματα από τις φόρμες των καταστημάτων</div>
               </div>
               <div className="tk-header-actions">
+                {process.env.NEXT_PUBLIC_OUTLOOK_PILOT_ENABLED === 'true' && currentUser?.role === 'admin' && <a className="tk-btn" href="/outlook-pilot">Σύνδεση με Outlook (TEST)</a>}
                 <button className="tk-btn" onClick={copyFormLink} title="Το link της φόρμας αιτήματος για τα καταστήματα">{formLinkState === 'copied' ? '✓ Αντιγράφηκε' : formLinkState === 'error' ? '⚠️ Σφάλμα' : '🔗 Link φόρμας'}</button>
                 <button className="tk-btn" onClick={loadTickets} disabled={loadingTickets}>{loadingTickets ? 'Φόρτωση…' : '↻ Ανανέωση'}</button>
               </div>
