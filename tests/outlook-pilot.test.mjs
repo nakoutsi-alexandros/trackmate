@@ -1,0 +1,95 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { pilotConfig, seal, unseal, makeAuthorization, validateAuthorization, buildPilotTicket, isPilotMessage, importPilotMessages, messageKey, ticketRow, rowTicket, TICKET_HEADERS, TEST_SUBJECT, PilotError } from '../lib/outlookPilotCore.mjs';
+import { runSync, graphClient, exchangeToken } from '../lib/outlookPilot.js';
+
+const env={OUTLOOK_PILOT_ENABLED:'true',VERCEL_ENV:'preview',NODE_ENV:'production',OUTLOOK_PILOT_TENANT_ID:'11111111-1111-1111-1111-111111111111',OUTLOOK_PILOT_CLIENT_ID:'22222222-2222-2222-2222-222222222222',OUTLOOK_PILOT_CLIENT_SECRET:'fixture-not-a-secret',OUTLOOK_PILOT_SHEET_ID:'synthetic-sheet',GOOGLE_SHEET_ID:'synthetic-sheet',OUTLOOK_PILOT_MAILBOX:'support@example.test',OUTLOOK_PILOT_TEST_SENDER:'tester@example.test',OUTLOOK_PILOT_ADMIN_USERNAME:'pilot',OUTLOOK_PILOT_TOKEN_KEY:Buffer.alloc(32,7).toString('base64'),COOKIE_SECRET:'fixture-not-a-real-cookie-secret-0000',GOOGLE_SERVICE_ACCOUNT_KEY:'fixture-placeholder',OUTLOOK_PILOT_ORIGIN:'https://fixture-preview.vercel.app'};
+const config=pilotConfig(env), since='2026-01-01T00:00:00.000Z';
+const msg=(id='immutable-1',overrides={})=>({id,subject:TEST_SUBJECT,from:{emailAddress:{address:config.sender}},receivedDateTime:'2026-01-01T00:01:00Z',...overrides});
+const sample='Κατάστημα: TEST STORE\nΔιεύθυνση: TEST 1\nΤαχυδρομικός κώδικας: 00000\nΥπεύθυνος: TEST USER\nΤηλέφωνο: 0000000000\nΣειριακός αριθμός: TEST-001\nΠρόβλημα: Το CashDro δεν δέχεται χαρτονομίσματα.\n\nTEST SIGNATURE\nPhone: 1111111111';
+const detail=(m,body=sample)=>({...m,uniqueBody:{contentType:'text',content:body}});
+
+test('pilot cannot run in production, without strong keys, or with another sheet',()=>{
+  assert.throws(()=>pilotConfig({...env,VERCEL_ENV:'production'}),/disabled/);
+  assert.throws(()=>pilotConfig({...env,VERCEL_ENV:undefined}),/disabled/);
+  assert.throws(()=>pilotConfig({...env,GOOGLE_SHEET_ID:'live'}),/configuration/);
+  assert.throws(()=>pilotConfig({...env,COOKIE_SECRET:'weak'}),/configuration/);
+  assert.throws(()=>pilotConfig({...env,OUTLOOK_PILOT_TOKEN_KEY:'weak'}),/configuration/);
+});
+test('encrypted credentials cannot be read or transplanted to another scope',()=>{
+  const encrypted=seal(config,'connection',{refreshToken:'fake-refresh'});
+  assert.ok(!encrypted.includes('fake-refresh'));
+  assert.deepEqual(unseal(config,'connection',encrypted),{refreshToken:'fake-refresh'});
+  assert.throws(()=>unseal({...config,aad:'another mailbox'},'connection',encrypted),/invalid_state/);
+  assert.throws(()=>unseal(config,'oauth-state',encrypted),/invalid_state/);
+});
+test('OAuth state is session-bound, expiring, and uses PKCE',()=>{
+  const a=makeAuthorization(config,'pilot',1000), u=new URL(a.url);
+  const state=u.searchParams.get('state'), verifier=validateAuthorization(config,a.cookie,state,'pilot',2000);
+  assert.equal(u.searchParams.get('code_challenge'),createHash('sha256').update(verifier).digest('base64url'));
+  assert.equal(u.searchParams.get('redirect_uri'),config.redirect);
+  assert.ok(!a.url.includes(config.secret));
+  assert.throws(()=>validateAuthorization(config,a.cookie,'wrong','pilot',2000));
+  assert.throws(()=>validateAuthorization(config,a.cookie,state,'another',2000));
+  assert.throws(()=>validateAuthorization(config,a.cookie,state,'pilot',601001));
+});
+test('extract all fields from representative synthetic email, not signature',()=>{
+  const t=buildPilotTicket(config,msg(),sample);
+  assert.equal(t.status,'Νέο'); assert.equal(t.store,'TEST STORE'); assert.equal(t.contactName,'TEST USER');
+  assert.equal(t.contactPhone,'0000000000'); assert.equal(t.serialNumber,'TEST-001'); assert.equal(t.postalCode,'000 00');
+  assert.equal(t.problem,'Το CashDro δεν δέχεται χαρτονομίσματα.'); assert.equal(t.missing,'');
+  const row=ticketRow(t); assert.equal(row.length,TICKET_HEADERS.length); assert.equal(rowTicket(row).problem,t.problem);
+});
+test('partial labelled or tabular requests become incomplete, not silently dropped',()=>{
+  const t=buildPilotTicket(config,msg(),'| Κατάστημα | TEST STORE |\nΥπεύθυνος\tTEST USER\nΠρόβλημα είναι δεν λειτουργεί\n');
+  assert.equal(t.store,'TEST STORE'); assert.equal(t.contactName,'TEST USER'); assert.equal(t.problem,'δεν λειτουργεί'); assert.equal(t.status,'Ελλιπές'); assert.match(t.missing,/contactPhone/);
+});
+test('only exact test subject, sender, and post-connection message are accepted',()=>{
+  for(const s of ['CashDro Ticket','CashDro Ticket - TESTING','Re: CashDro Ticket - TEST','Unrelated']) assert.equal(isPilotMessage(config,msg('x',{subject:s}),since),false);
+  assert.equal(isPilotMessage(config,msg('x',{from:{emailAddress:{address:'another@example.test'}}}),since),false);
+  assert.equal(isPilotMessage(config,msg('x',{receivedDateTime:'2025-12-31T23:59:59Z'}),since),false);
+  assert.equal(isPilotMessage(config,msg(),since),true);
+});
+test('two runs create one row per message and only request matching bodies',async()=>{
+  const rows=[], read=[];
+  const data=[msg(),msg(),msg('other',{subject:'Other email'}),msg('other-sender',{from:{emailAddress:{address:'unknown@example.test'}}}),msg('partial')];
+  const input={config,since,list:async function*(){yield* data;},readBody:async m=>{read.push(m.id);return detail(m,m.id==='partial'?'Πρόβλημα: Χάλασε.':sample);},knownKeys:async()=>rows.map(t=>t.messageKey),append:async t=>rows.push(t)};
+  assert.deepEqual(await importPilotMessages(input),{created:2,duplicates:1,ignored:2,incomplete:1});
+  assert.deepEqual(await importPilotMessages(input),{created:0,duplicates:3,ignored:2,incomplete:0});
+  assert.deepEqual(read,['immutable-1','partial']); assert.equal(rows.length,2);
+});
+test('HTML or changed sender on second read cannot create ticket',async()=>{
+  const input={config,since,list:async function*(){yield msg();},knownKeys:async()=>[],append:async()=>assert.fail('should not append')};
+  assert.equal((await importPilotMessages({...input,readBody:async()=>detail(msg('immutable-1',{subject:'wrong'}))})).ignored,1);
+  await assert.rejects(importPilotMessages({...input,readBody:async()=>({...msg(),uniqueBody:{contentType:'html',content:'<img>'}})}),/unexpected_body/);
+});
+test('rotated credentials are stored before any import; reauthorization is surfaced',async()=>{
+  let current={refreshToken:'old',connectedAt:since},events=[];const rows=[];
+  const storage={withLock:async f=>{events.push('lock');return f()},state:async()=>structuredClone(current),saveState:async s=>{current=structuredClone(s);events.push('save:'+s.refreshToken)},knownKeys:async()=>rows.map(t=>t.messageKey),append:async t=>{events.push('append');rows.push(t)}};
+  await runSync(config,{storage,exchange:async()=>({accessToken:'access',refreshToken:'rotated'}),graph:()=>({list:async function*(){yield msg()},readBody:async m=>detail(m)})});
+  assert.ok(events.indexOf('save:rotated')<events.indexOf('append')); assert.equal(current.lastResult.created,1);
+  await assert.rejects(runSync(config,{storage,exchange:async()=>{throw new PilotError('reconnect',409)}}),/reconnect/); assert.equal(current.needsReconnect,true);
+});
+test('Graph query is restricted, immutable IDs and plain text requested, malicious pagination refused',async()=>{
+  const calls=[];
+  const fetcher=async (url,options)=>{calls.push({url:String(url),options}); return new Response(JSON.stringify({value:[msg()], '@odata.nextLink':'https://example.test/steal'}),{status:200})};
+  const client=graphClient(config,'synthetic-token',fetcher); const seen=[];
+  await assert.rejects(async()=>{for await(const m of client.list(since)) seen.push(m);},/graph_retry/);
+  assert.equal(seen.length,1); assert.equal(calls.length,1);
+  assert.match(new URL(calls[0].url).searchParams.get('$filter'),/subject eq 'CashDro Ticket - TEST'/);
+  assert.match(calls[0].options.headers.Prefer,/ImmutableId/); assert.match(calls[0].options.headers.Prefer,/content-type="text"/);
+});
+test('OAuth token handling requires correct delegated scope and handles consent errors',async()=>{
+ const ok=async()=>new Response(JSON.stringify({access_token:'access',refresh_token:'refresh',scope:'Mail.Read.Shared'}),{status:200});
+ assert.deepEqual(await exchangeToken(config,{grant_type:'refresh_token',refresh_token:'old'},ok),{accessToken:'access',refreshToken:'refresh'});
+ await assert.rejects(exchangeToken(config,{},async()=>new Response(JSON.stringify({access_token:'access',scope:'User.Read'}),{status:200})),/token_error/);
+ await assert.rejects(exchangeToken(config,{},async()=>new Response(JSON.stringify({error:'invalid_grant'}),{status:400})),/reconnect/);
+});
+
+test('an uncertain append that persisted is recovered without a second ticket',async()=>{
+  const rows=[]; let first=true;
+  const input={config,since,list:async function*(){yield msg();},readBody:async m=>detail(m),knownKeys:async()=>rows.map(t=>t.messageKey),append:async t=>{rows.push(t);if(first){first=false;throw new Error('simulated lost response');}}};
+  await assert.rejects(importPilotMessages(input),/lost response/);
+  assert.equal((await importPilotMessages(input)).duplicates,1); assert.equal(rows.length,1);
+});
