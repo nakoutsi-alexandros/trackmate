@@ -93,3 +93,15 @@ test('an uncertain append that persisted is recovered without a second ticket',a
   await assert.rejects(importPilotMessages(input),/lost response/);
   assert.equal((await importPilotMessages(input)).duplicates,1); assert.equal(rows.length,1);
 });
+
+import { pilotLogin } from '../lib/outlookPilotLogin.mjs';
+test('pilot admin uses a private secret, no production or sheet-user fallback',()=>{
+ const fixture={...env,VERCEL_GIT_COMMIT_REF:'outlook-email-pilot',OUTLOOK_PILOT_ADMIN_PASSWORD:'fixture-password-not-a-real-secret'};
+ assert.equal(pilotLogin(fixture,'pilot',fixture.OUTLOOK_PILOT_ADMIN_PASSWORD).user.role,'admin');
+ assert.equal(pilotLogin(fixture,'pilot','wrong').status,401);
+ assert.equal(pilotLogin(fixture,'other',fixture.OUTLOOK_PILOT_ADMIN_PASSWORD).status,401);
+ assert.equal(pilotLogin({...fixture,OUTLOOK_PILOT_ADMIN_PASSWORD:'short'},'pilot','short').status,503);
+ assert.equal(pilotLogin({...fixture,GOOGLE_SHEET_ID:'live'},'pilot',fixture.OUTLOOK_PILOT_ADMIN_PASSWORD).status,503);
+ assert.equal(pilotLogin({...fixture,VERCEL_ENV:'production'},'pilot',fixture.OUTLOOK_PILOT_ADMIN_PASSWORD),null);
+ assert.equal(pilotLogin({...fixture,VERCEL_GIT_COMMIT_REF:'main'},'pilot',fixture.OUTLOOK_PILOT_ADMIN_PASSWORD),null);
+});
