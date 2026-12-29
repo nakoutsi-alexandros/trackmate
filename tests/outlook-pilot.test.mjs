@@ -141,3 +141,19 @@ test('conflicting phone and serial values require review instead of silently cho
   const t=buildPilotTicket(config,msg(),'Το CashDro δεν λειτουργεί. Τηλέφωνό μου είναι 0000000000.\nPhone: 1111111111\nSerial number: TEST-123\nSerial number: TEST-456');
   assert.equal(t.contactPhone,''); assert.equal(t.serialNumber,''); assert.match(t.missing,/contactPhone/);
 });
+
+test('Outlook reversed display name or missing name cannot leave corporate footer in ticket',()=>{
+  const body='Καλημέρα, το CashDro δεν δέχεται χαρτονομίσματα. Το τηλέφωνό μου είναι 0000000000. Ο σειριακός αριθμός είναι TEST-789.\n\nTest Technician\n\nIT Support\n\nPhone: 1111111111\n\nTest Company\n\nwww.example.test\n\n[signatureImage]';
+  for(const name of ['Technician, Test','Technician Test','Unknown Display',undefined]){
+    const t=buildPilotTicket(config,msg('signature-real-shape',{from:{emailAddress:{address:config.sender,name}}}),body);
+    assert.equal(t.contactPhone,'0000000000');
+    assert.equal(t.serialNumber,'TEST-789');
+    assert.doesNotMatch(t.problem,/IT Support|1111111111|Test Company/);
+    assert.equal(t.status,'Ελλιπές');
+  }
+});
+test('a contact name plus ordinary contact information is not a footer without strong evidence',()=>{
+  const t=buildPilotTicket(config,msg(),'Το CashDro δεν λειτουργεί.\n\nTest Technician\nPhone: 0000000000\nwww.example.test');
+  assert.equal(t.contactPhone,'0000000000');
+  assert.match(t.problem,/Test Technician/);
+});
