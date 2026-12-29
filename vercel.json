@@ -1,0 +1,10 @@
+{
+  "schedules": {
+    "outlook-email-pilot": {
+      "schedule": "*/15 * * * *",
+      "timezone": "UTC",
+      "path": "/api/outlook-pilot/run",
+      "requestMethod": "POST"
+    }
+  }
+}
