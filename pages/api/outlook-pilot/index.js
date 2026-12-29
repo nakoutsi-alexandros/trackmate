@@ -7,6 +7,7 @@ export default async function handler(req,res) {
     if(req.method!=='POST') return res.status(405).end();
     requireOrigin(req,c);
     if(req.body?.action==='sync') return res.status(200).json(await runSync(c));
+    if(req.body?.action==='decide') return res.status(200).json(await new PilotSheet(c).decide(req.body.ticketId,req.body.decision));
     if(req.body?.action==='disconnect') {
       const store=new PilotSheet(c); await store.withLock(()=>store.saveState(null));
       return res.status(200).json({success:true});
