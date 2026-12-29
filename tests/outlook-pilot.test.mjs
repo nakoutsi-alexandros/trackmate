@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { pilotConfig, seal, unseal, makeAuthorization, validateAuthorization, buildPilotTicket, isPilotMessage, importPilotMessages, messageKey, ticketRow, rowTicket, TICKET_HEADERS, TEST_SUBJECT, PilotError } from '../lib/outlookPilotCore.mjs';
-import { runSync, graphClient, exchangeToken } from '../lib/outlookPilot.js';
+import { pilotConfig, seal, unseal, makeAuthorization, validateAuthorization, buildPilotTicket, isPilotMessage, importPilotMessages, messageKey, ticketRow, rowTicket, TICKET_HEADERS, TEST_SUBJECT, PilotError, classifyPilotEmail, reviewStatus, REVIEW_STATUS, NON_TICKET_STATUS } from '../lib/outlookPilotCore.mjs';
+import { runSync, graphClient, exchangeToken, PilotSheet } from '../lib/outlookPilot.js';
 
 const env={OUTLOOK_PILOT_ENABLED:'true',VERCEL_ENV:'preview',NODE_ENV:'production',OUTLOOK_PILOT_TENANT_ID:'11111111-1111-1111-1111-111111111111',OUTLOOK_PILOT_CLIENT_ID:'22222222-2222-2222-2222-222222222222',OUTLOOK_PILOT_CLIENT_SECRET:'fixture-not-a-secret',OUTLOOK_PILOT_SHEET_ID:'synthetic-sheet',GOOGLE_SHEET_ID:'synthetic-sheet',OUTLOOK_PILOT_MAILBOX:'support@example.test',OUTLOOK_PILOT_TEST_SENDER:'tester@example.test',OUTLOOK_PILOT_ADMIN_USERNAME:'pilot',OUTLOOK_PILOT_TOKEN_KEY:Buffer.alloc(32,7).toString('base64'),COOKIE_SECRET:'fixture-not-a-real-cookie-secret-0000',GOOGLE_SERVICE_ACCOUNT_KEY:'fixture-placeholder',OUTLOOK_PILOT_ORIGIN:'https://fixture-preview.vercel.app'};
 const config=pilotConfig(env), since='2026-01-01T00:00:00.000Z';
@@ -56,8 +56,8 @@ test('two runs create one row per message and only request matching bodies',asyn
   const rows=[], read=[];
   const data=[msg(),msg(),msg('other',{subject:'Other email'}),msg('other-sender',{from:{emailAddress:{address:'unknown@example.test'}}}),msg('partial')];
   const input={config,since,list:async function*(){yield* data;},readBody:async m=>{read.push(m.id);return detail(m,m.id==='partial'?'Πρόβλημα: Χάλασε.':sample);},knownKeys:async()=>rows.map(t=>t.messageKey),append:async t=>rows.push(t)};
-  assert.deepEqual(await importPilotMessages(input),{created:2,duplicates:1,ignored:2,incomplete:1,ignoredReasons:{unmarked:1,reply:0,scope:1}});
-  assert.deepEqual(await importPilotMessages(input),{created:0,duplicates:3,ignored:2,incomplete:0,ignoredReasons:{unmarked:1,reply:0,scope:1}});
+  assert.deepEqual(await importPilotMessages(input),{created:2,duplicates:1,ignored:2,incomplete:1,review:0,nonTicket:0,ignoredReasons:{unmarked:1,reply:0,scope:1}});
+  assert.deepEqual(await importPilotMessages(input),{created:0,duplicates:3,ignored:2,incomplete:0,review:0,nonTicket:0,ignoredReasons:{unmarked:1,reply:0,scope:1}});
   assert.deepEqual(read,['immutable-1','partial']); assert.equal(rows.length,2);
 });
 test('HTML or changed sender on second read cannot create ticket',async()=>{
@@ -122,7 +122,7 @@ test('uppercase aliases and flexible fields still produce a complete test ticket
 test('same flexible subject with different immutable IDs preserves separate incomplete tickets',async()=>{
   const rows=[];const m1=msg('partial-1',{subject:'[TEST] Βλάβη'}), m2=msg('partial-2',{subject:'[TEST] Βλάβη'}), unmarked=msg('real',{subject:'Βλάβη CashDro'});
   const input={config,since,list:async function*(){yield m1;yield m2;yield unmarked;},readBody:async m=>{assert.notEqual(m.id,'real');return detail(m,'Χρειάζομαι βοήθεια, δεν λειτουργεί.');},knownKeys:async()=>rows.map(t=>t.messageKey),append:async t=>rows.push(t)};
-  assert.deepEqual(await importPilotMessages(input),{created:2,duplicates:0,ignored:1,incomplete:2,ignoredReasons:{unmarked:1,reply:0,scope:0}}); assert.deepEqual(await importPilotMessages(input),{created:0,duplicates:2,ignored:1,incomplete:0,ignoredReasons:{unmarked:1,reply:0,scope:0}});
+  assert.deepEqual(await importPilotMessages(input),{created:0,duplicates:0,ignored:1,incomplete:0,review:2,nonTicket:0,ignoredReasons:{unmarked:1,reply:0,scope:0}}); assert.deepEqual(await importPilotMessages(input),{created:0,duplicates:2,ignored:1,incomplete:0,review:0,nonTicket:0,ignoredReasons:{unmarked:1,reply:0,scope:0}});
 });
 
 test('Outlook footer without sign-off cannot overwrite the request phone or description',()=>{
@@ -156,4 +156,54 @@ test('a contact name plus ordinary contact information is not a footer without s
   const t=buildPilotTicket(config,msg(),'Το CashDro δεν λειτουργεί.\n\nTest Technician\nPhone: 0000000000\nwww.example.test');
   assert.equal(t.contactPhone,'0000000000');
   assert.match(t.problem,/Test Technician/);
+});
+
+test('classifier detects natural Greek and English symptoms without a fixed subject',()=>{
+ for(const [subject,body] of [
+  ['Βοήθεια [test]','Το CashDro ΔΕΝ ΔΟΥΛΕΥΕΙ.'],
+  ['Ενημέρωση [test]','Το μηχάνημα κρατάει τα χαρτονομίσματα.'],
+  ['[test] CashDro 5','Δεν δίνει ρέστα.'],
+  ['Help [test]','The machine is jammed.'],
+ ]) assert.equal(classifyPilotEmail(subject,body),'ticket',subject);
+});
+test('ambiguous and mixed business messages stay in review; only clear unrelated communications are separated',()=>{
+ for(const [subject,body] of [
+  ['[test] Πρόβλημα','Έχουμε πάλι το ίδιο πρόβλημα.'],
+  ['[test] Παραγγελία','Το CashDro δεν λειτουργεί, στείλτε μας προσφορά.'],
+  ['[test] Ενημέρωση','Η βλάβη λύθηκε, λειτουργεί κανονικά.'],
+  ['[test] CashDro','Ίσως δεν λειτουργεί σωστά.'],
+  ['[test] Βλάβη CashDro',''],
+  ['[test] Άλλο','Βλέπε συνημμένο.'],
+ ]) assert.equal(classifyPilotEmail(subject,body),'review',subject);
+ assert.equal(classifyPilotEmail('Τιμολόγιο [test]','Σας στέλνω το τιμολόγιο.'),'non_ticket');
+ assert.equal(classifyPilotEmail('Invoice [test]','Please find the attached invoice.'),'non_ticket');
+ assert.equal(classifyPilotEmail('CashDro [test]','Παρακαλώ στείλτε τιμολόγιο για το CashDro.'),'review');
+});
+test('synthetic messages in all three categories retained once, non-ticket and review can be manually classified',async()=>{
+ const rows=[], m=[msg('fault',{subject:'[test] Χρειάζομαι βοήθεια'}),msg('ambiguous',{subject:'[test] Γεια σας'}),msg('invoice',{subject:'[test] Τιμολόγιο'})];
+ const bodies=['Το μηχάνημα δεν λειτουργεί.','Το ίδιο πρόβλημα πάλι.','Σας στέλνω το τιμολόγιο.'];
+ const inputs={config,since,list:async function*(){yield* m},readBody:async item=>detail(item,bodies[m.indexOf(item)]),knownKeys:async()=>rows.map(t=>t.messageKey),append:async t=>rows.push(t)};
+ assert.deepEqual(await importPilotMessages(inputs),{created:1,duplicates:0,ignored:0,incomplete:1,review:1,nonTicket:1,ignoredReasons:{unmarked:0,reply:0,scope:0}});
+ assert.deepEqual(rows.map(t=>t.status),['Ελλιπές',REVIEW_STATUS,NON_TICKET_STATUS]);
+ assert.equal(reviewStatus(rows[1],'ticket'),'Ελλιπές');
+ assert.equal(reviewStatus(rows[1],'non_ticket'),NON_TICKET_STATUS);
+ assert.equal(reviewStatus(rows[2],'review'),REVIEW_STATUS);
+ assert.throws(()=>reviewStatus(rows[0],'non_ticket'),/invalid_decision/);
+ assert.equal((await importPilotMessages(inputs)).duplicates,3);
+ assert.equal(rows.length,3);
+});
+
+test('manual decision only changes the selected review row and refuses stale or forged decisions',async()=>{
+ const ticket=buildPilotTicket(config,msg('queued'),'Χρειάζομαι βοήθεια.');
+ ticket.status=REVIEW_STATUS;
+ const row=ticketRow(ticket), store=Object.create(PilotSheet.prototype), writes=[];
+ store.withLock=async fn=>fn();
+ store.values=async()=>[TICKET_HEADERS,[],row];
+ store.update=async (range,values)=>{writes.push({range,values}); row[4]=values[0][0];};
+ const selected=await store.decide(ticket.ticketId,'ticket');
+ assert.equal(selected.status,'Ελλιπές');
+ assert.deepEqual(writes,[{range:'OUTLOOK_TICKETS_TEST!E3',values:[['Ελλιπές']]}]);
+ await assert.rejects(store.decide(ticket.ticketId,'non_ticket'),/invalid_decision/);
+ await assert.rejects(store.decide('other','ticket'),/invalid_decision/);
+ assert.equal(writes.length,1);
 });
