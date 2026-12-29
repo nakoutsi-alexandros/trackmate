@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { pilotConfig, seal, unseal, makeAuthorization, validateAuthorization, buildPilotTicket, isPilotMessage, importPilotMessages, messageKey, ticketRow, rowTicket, TICKET_HEADERS, TEST_SUBJECT, PilotError, classifyPilotEmail, reviewStatus, REVIEW_STATUS, NON_TICKET_STATUS } from '../lib/outlookPilotCore.mjs';
+import { requireScheduledPilot } from "../lib/outlookPilotCore.mjs";
 import { runSync, graphClient, exchangeToken, PilotSheet } from '../lib/outlookPilot.js';
 
 const env={OUTLOOK_PILOT_ENABLED:'true',VERCEL_ENV:'preview',NODE_ENV:'production',OUTLOOK_PILOT_TENANT_ID:'11111111-1111-1111-1111-111111111111',OUTLOOK_PILOT_CLIENT_ID:'22222222-2222-2222-2222-222222222222',OUTLOOK_PILOT_CLIENT_SECRET:'fixture-not-a-secret',OUTLOOK_PILOT_SHEET_ID:'synthetic-sheet',GOOGLE_SHEET_ID:'synthetic-sheet',OUTLOOK_PILOT_MAILBOX:'support@example.test',OUTLOOK_PILOT_TEST_SENDER:'tester@example.test',OUTLOOK_PILOT_ADMIN_USERNAME:'pilot',OUTLOOK_PILOT_TOKEN_KEY:Buffer.alloc(32,7).toString('base64'),COOKIE_SECRET:'fixture-not-a-real-cookie-secret-0000',GOOGLE_SERVICE_ACCOUNT_KEY:'fixture-placeholder',OUTLOOK_PILOT_ORIGIN:'https://fixture-preview.vercel.app'};
@@ -206,4 +207,16 @@ test('manual decision only changes the selected review row and refuses stale or 
  await assert.rejects(store.decide(ticket.ticketId,'non_ticket'),/invalid_decision/);
  await assert.rejects(store.decide('other','ticket'),/invalid_decision/);
  assert.equal(writes.length,1);
+});
+
+
+test('scheduled pilot authorization fails closed outside branch, deadline or secret',()=>{
+ const now=Date.parse('2026-12-29T13:00:00Z');
+ const e={...env,VERCEL_GIT_COMMIT_REF:'outlook-email-pilot',CRON_SECRET:'x'.repeat(48),OUTLOOK_PILOT_AUTO_UNTIL:new Date(now+86400000).toISOString()};
+ const h={authorization:`Bearer ${e.CRON_SECRET}`};
+ assert.equal(requireScheduledPilot(h,e,now),true);
+ for(const overrides of [{VERCEL_ENV:'production'},{VERCEL_GIT_COMMIT_REF:'main'},{VERCEL_GIT_COMMIT_REF:undefined},{OUTLOOK_PILOT_AUTO_UNTIL:undefined},{OUTLOOK_PILOT_AUTO_UNTIL:'garbage'},{OUTLOOK_PILOT_AUTO_UNTIL:new Date(now).toISOString()},{OUTLOOK_PILOT_AUTO_UNTIL:new Date(now+86400001).toISOString()}])assert.throws(()=>requireScheduledPilot(h,{...e,...overrides},now),/disabled/);
+ for(const headers of [{},{authorization:'Bearer wrong'},{authorization:[h.authorization]}])assert.throws(()=>requireScheduledPilot(headers,e,now),/unauthorized/);
+ assert.throws(()=>requireScheduledPilot(h,{...e,CRON_SECRET:''},now),/unauthorized/);
+ assert.throws(()=>requireScheduledPilot(h,e,now+86400000),/disabled/);
 });
