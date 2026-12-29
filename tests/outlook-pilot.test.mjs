@@ -45,18 +45,19 @@ test('partial labelled or tabular requests become incomplete, not silently dropp
   const t=buildPilotTicket(config,msg(),'| Κατάστημα | TEST STORE |\nΥπεύθυνος\tTEST USER\nΠρόβλημα είναι δεν λειτουργεί\n');
   assert.equal(t.store,'TEST STORE'); assert.equal(t.contactName,'TEST USER'); assert.equal(t.problem,'δεν λειτουργεί'); assert.equal(t.status,'Ελλιπές'); assert.match(t.missing,/contactPhone/);
 });
-test('only exact test subject, sender, and post-connection message are accepted',()=>{
-  for(const s of ['CashDro Ticket','CashDro Ticket - TESTING','Re: CashDro Ticket - TEST','Unrelated']) assert.equal(isPilotMessage(config,msg('x',{subject:s}),since),false);
+test('flexible explicit test markers, sender, and post-connection only',()=>{
+  for(const s of ['CashDro Ticket','CashDro Ticket - TESTING','Re: CashDro Ticket - TEST','Fw: [TEST] βλάβη','Test απλό email','Unrelated']) assert.equal(isPilotMessage(config,msg('x',{subject:s}),since),false);
   assert.equal(isPilotMessage(config,msg('x',{from:{emailAddress:{address:'another@example.test'}}}),since),false);
   assert.equal(isPilotMessage(config,msg('x',{receivedDateTime:'2025-12-31T23:59:59Z'}),since),false);
   assert.equal(isPilotMessage(config,msg(),since),true);
+  for(const s of ['CASHDRO TICKET - test',' cashdro   ticket – TEST ','[Test] Δεν δέχεται χαρτονομίσματα','Βλάβη μηχανήματος - TEST']) assert.equal(isPilotMessage(config,msg('variant',{subject:s}),since),true);
 });
 test('two runs create one row per message and only request matching bodies',async()=>{
   const rows=[], read=[];
   const data=[msg(),msg(),msg('other',{subject:'Other email'}),msg('other-sender',{from:{emailAddress:{address:'unknown@example.test'}}}),msg('partial')];
   const input={config,since,list:async function*(){yield* data;},readBody:async m=>{read.push(m.id);return detail(m,m.id==='partial'?'Πρόβλημα: Χάλασε.':sample);},knownKeys:async()=>rows.map(t=>t.messageKey),append:async t=>rows.push(t)};
-  assert.deepEqual(await importPilotMessages(input),{created:2,duplicates:1,ignored:2,incomplete:1});
-  assert.deepEqual(await importPilotMessages(input),{created:0,duplicates:3,ignored:2,incomplete:0});
+  assert.deepEqual(await importPilotMessages(input),{created:2,duplicates:1,ignored:2,incomplete:1,ignoredReasons:{unmarked:1,reply:0,scope:1}});
+  assert.deepEqual(await importPilotMessages(input),{created:0,duplicates:3,ignored:2,incomplete:0,ignoredReasons:{unmarked:1,reply:0,scope:1}});
   assert.deepEqual(read,['immutable-1','partial']); assert.equal(rows.length,2);
 });
 test('HTML or changed sender on second read cannot create ticket',async()=>{
@@ -77,7 +78,10 @@ test('Graph query is restricted, immutable IDs and plain text requested, malicio
   const client=graphClient(config,'synthetic-token',fetcher); const seen=[];
   await assert.rejects(async()=>{for await(const m of client.list(since)) seen.push(m);},/graph_retry/);
   assert.equal(seen.length,1); assert.equal(calls.length,1);
-  assert.match(new URL(calls[0].url).searchParams.get('$filter'),/subject eq 'CashDro Ticket - TEST'/);
+  assert.match(new URL(calls[0].url).searchParams.get('$filter'),/from\/emailAddress\/address eq 'tester@example.test'/);
+  assert.match(new URL(calls[0].url).searchParams.get('$filter'),/receivedDateTime ge/);
+  assert.doesNotMatch(new URL(calls[0].url).searchParams.get('$filter'),/subject eq/);
+  assert.equal(new URL(calls[0].url).searchParams.get('$select'),'id,subject,from,receivedDateTime');
   assert.match(calls[0].options.headers.Prefer,/ImmutableId/); assert.match(calls[0].options.headers.Prefer,/content-type="text"/);
 });
 test('OAuth token handling requires correct delegated scope and handles consent errors',async()=>{
@@ -104,4 +108,19 @@ test('pilot admin uses a private secret, no production or sheet-user fallback',(
  assert.equal(pilotLogin({...fixture,GOOGLE_SHEET_ID:'live'},'pilot',fixture.OUTLOOK_PILOT_ADMIN_PASSWORD).status,503);
  assert.equal(pilotLogin({...fixture,VERCEL_ENV:'production'},'pilot',fixture.OUTLOOK_PILOT_ADMIN_PASSWORD),null);
  assert.equal(pilotLogin({...fixture,VERCEL_GIT_COMMIT_REF:'main'},'pilot',fixture.OUTLOOK_PILOT_ADMIN_PASSWORD),null);
+});
+
+
+test('natural-language synthetic report is retained rather than dropped; unknown data remains missing',()=>{
+  const t=buildPilotTicket(config,msg('natural',{subject:'[TEST] Χρειάζομαι βοήθεια'}),'Καλημέρα, το CashDro δεν δέχεται χαρτονομίσματα. Το τηλέφωνο μου είναι 0000000000. Ο σειριακός αριθμός είναι TEST-123.\nΜε εκτίμηση,\nΔοκιμαστική υπογραφή');
+  assert.equal(t.status,'Ελλιπές'); assert.equal(t.contactPhone,'0000000000'); assert.equal(t.serialNumber,'TEST-123'); assert.equal(t.store,''); assert.match(t.problem,/CashDro δεν δέχεται/); assert.doesNotMatch(t.problem,/υπογραφή/); assert.match(t.missing,/store/);
+});
+test('uppercase aliases and flexible fields still produce a complete test ticket',()=>{
+  const t=buildPilotTicket(config,msg(),'STORE = TEST STORE\nADDRESS - TEST 1\nPOSTCODE: 00000\nΥΠΕΥΘΥΝΟΣ: TEST USER\nΚΙΝΗΤΟ: 0000000000\nSERIAL NO: TEST-001\nΒΛΑΒΗ: Δεν λειτουργεί.');
+  assert.equal(t.status,'Νέο'); assert.equal(t.contactName,'TEST USER');assert.equal(t.serialNumber,'TEST-001');assert.equal(t.problem,'Δεν λειτουργεί.');
+});
+test('same flexible subject with different immutable IDs preserves separate incomplete tickets',async()=>{
+  const rows=[];const m1=msg('partial-1',{subject:'[TEST] Βλάβη'}), m2=msg('partial-2',{subject:'[TEST] Βλάβη'}), unmarked=msg('real',{subject:'Βλάβη CashDro'});
+  const input={config,since,list:async function*(){yield m1;yield m2;yield unmarked;},readBody:async m=>{assert.notEqual(m.id,'real');return detail(m,'Χρειάζομαι βοήθεια, δεν λειτουργεί.');},knownKeys:async()=>rows.map(t=>t.messageKey),append:async t=>rows.push(t)};
+  assert.deepEqual(await importPilotMessages(input),{created:2,duplicates:0,ignored:1,incomplete:2,ignoredReasons:{unmarked:1,reply:0,scope:0}}); assert.deepEqual(await importPilotMessages(input),{created:0,duplicates:2,ignored:1,incomplete:0,ignoredReasons:{unmarked:1,reply:0,scope:0}});
 });
