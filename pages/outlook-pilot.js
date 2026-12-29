@@ -14,18 +14,19 @@ export default function OutlookPilot() {
   async function action(kind){setBusy(true);setError('');setNotice('');try{
     if(kind==='connect'){const r=await request('/start',{}); location.assign(r.url); return;}
     const r=await request('',{action:kind});
-    setNotice(kind==='disconnect'?'Η αποθηκευμένη σύνδεση αφαιρέθηκε.':`${r.created} νέα · ${r.duplicates} ήδη εισαγμένα · ${r.incomplete} ελλιπή`);
+    setNotice(kind==='disconnect'?'Η αποθηκευμένη σύνδεση αφαιρέθηκε.':`${r.created} νέα · ${r.duplicates} ήδη εισαγμένα · ${r.incomplete} ελλιπή · ${r.ignored} αγνοήθηκαν`);
   }catch(e){setError(e.message);}finally{await load();setBusy(false);}}
   const connected=status?.connected&&!status.needsReconnect;
   return <><Head><title>TrackMate · Δοκιμή Outlook</title><meta name="robots" content="noindex,nofollow"/><meta name="viewport" content="width=device-width, initial-scale=1"/></Head>
     <main className="pilot">
       <header><a href="/?tab=tickets">← Tickets</a><span>ΔΟΚΙΜΑΣΤΙΚΗ ΕΚΔΟΣΗ</span></header>
-      <section className="panel"><h1>Σύνδεση με Outlook</h1><p>Μόνο ανάγνωση. Εισάγονται αποκλειστικά νέα email με θέμα <b>CashDro Ticket - TEST</b> από τον ορισμένο δοκιμαστικό αποστολέα. Τα πραγματικά tickets δεν επηρεάζονται.</p>
+      <section className="panel"><h1>Σύνδεση με Outlook</h1><p>Μόνο ανάγνωση. Εισάγονται αποκλειστικά νέα email από τον δοκιμαστικό αποστολέα με <b>[TEST]</b> οπουδήποτε ή <b>- TEST</b> στο τέλος του θέματος (πεζά ή κεφαλαία). Το υπόλοιπο θέμα και το σώμα μπορούν να είναι σε φυσικό κείμενο. Απαντήσεις και προωθήσεις αγνοούνται. Τα πραγματικά tickets δεν επηρεάζονται.</p>
       <div className="status"><span className={connected?'dot green':'dot'} />{connected?'Συνδεδεμένο':status?.needsReconnect?'Χρειάζεται νέα σύνδεση':status?'Δεν έχει συνδεθεί':'Έλεγχος ρυθμίσεων…'}</div>
       {status?.connectedAt && <p className="small">Μόνο μηνύματα που ελήφθησαν μετά τη σύνδεση.</p>}
       {status?.lastSync && <p className="small">Τελευταίος επιτυχής έλεγχος: {new Date(status.lastSync).toLocaleString('el-GR')}</p>}
       {status?.lastResult?.ok===false && <p className="small">Τελευταίος έλεγχος: {ERRORS[status.lastResult.code]||'Δεν ολοκληρώθηκε.'}</p>}
-      {status?.lastResult?.ok && <p className="small">Τελευταίο αποτέλεσμα: {status.lastResult.created} νέα, {status.lastResult.duplicates} ήδη εισαγμένα, {status.lastResult.incomplete} ελλιπή.</p>}
+      {status?.lastResult?.ok && <p className="small">Τελευταίο αποτέλεσμα: {status.lastResult.created} νέα, {status.lastResult.duplicates} ήδη εισαγμένα, {status.lastResult.incomplete} ελλιπή, {status.lastResult.ignored??0} αγνοήθηκαν.</p>}
+      {status?.lastResult?.ignoredReasons && <p className="small">Αιτίες: {status.lastResult.ignoredReasons.unmarked} χωρίς δοκιμαστική σήμανση, {status.lastResult.ignoredReasons.reply} απαντήσεις/προωθήσεις, {status.lastResult.ignoredReasons.scope} εκτός επιτρεπόμενου πεδίου.</p>}
       <div className="actions"><button disabled={busy||!status||status.busy} onClick={()=>action('connect')}>{connected?'Επανασύνδεση Outlook':'Σύνδεση με Outlook'}</button><button disabled={busy||!connected||status.busy} className="secondary" onClick={()=>action('sync')}>Έλεγχος νέων email</button><button disabled={busy||!status?.connected||status.busy} className="secondary" onClick={()=>action('disconnect')}>Αποσύνδεση</button><button className="secondary" disabled={busy} onClick={load}>Ανανέωση κατάστασης</button></div>
       {status?.busy&&<p className="small">Υπάρχει ενεργός ή εκκρεμής συγχρονισμός.</p>}
       {error&&<p role="alert" className="error">{error}</p>}{notice&&<p role="status" className="notice">{notice}</p>}
