@@ -124,3 +124,20 @@ test('same flexible subject with different immutable IDs preserves separate inco
   const input={config,since,list:async function*(){yield m1;yield m2;yield unmarked;},readBody:async m=>{assert.notEqual(m.id,'real');return detail(m,'Χρειάζομαι βοήθεια, δεν λειτουργεί.');},knownKeys:async()=>rows.map(t=>t.messageKey),append:async t=>rows.push(t)};
   assert.deepEqual(await importPilotMessages(input),{created:2,duplicates:0,ignored:1,incomplete:2,ignoredReasons:{unmarked:1,reply:0,scope:0}}); assert.deepEqual(await importPilotMessages(input),{created:0,duplicates:2,ignored:1,incomplete:0,ignoredReasons:{unmarked:1,reply:0,scope:0}});
 });
+
+test('Outlook footer without sign-off cannot overwrite the request phone or description',()=>{
+  const t=buildPilotTicket(config,msg('signature',{from:{emailAddress:{address:config.sender,name:'Test Technician'}}}),'Καλημέρα, το CashDro δεν δέχεται χαρτονομίσματα. Ο σειριακός αριθμός είναι TEST-456 και το τηλέφωνό μου είναι 0000000000.\n\nTest Technician\n\nIT Support\n\nPhone: 1111111111\n\nTest Company\n\nwww.example.test\n\n[signatureImage]');
+  assert.equal(t.contactPhone,'0000000000');
+  assert.equal(t.serialNumber,'TEST-456');
+  assert.doesNotMatch(t.problem,/IT Support|1111111111|Test Company/);
+  assert.equal(t.status,'Ελλιπές');
+});
+test('signature phone cannot supply a missing request field',()=>{
+  const t=buildPilotTicket(config,msg('signature-only',{from:{emailAddress:{address:config.sender,name:'Test Technician'}}}),'Το CashDro δεν λειτουργεί.\n\nTest Technician\nPhone: 1111111111\nwww.example.test');
+  assert.equal(t.contactPhone,''); assert.match(t.missing,/contactPhone/);
+  assert.equal(t.problem,'Το CashDro δεν λειτουργεί.');
+});
+test('conflicting phone and serial values require review instead of silently choosing one',()=>{
+  const t=buildPilotTicket(config,msg(),'Το CashDro δεν λειτουργεί. Τηλέφωνό μου είναι 0000000000.\nPhone: 1111111111\nSerial number: TEST-123\nSerial number: TEST-456');
+  assert.equal(t.contactPhone,''); assert.equal(t.serialNumber,''); assert.match(t.missing,/contactPhone/);
+});
