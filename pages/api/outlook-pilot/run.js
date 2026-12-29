@@ -1,7 +1,13 @@
-import { pilotConfig, requireSyncSecret, runSync, noStore, respondError } from '../../../lib/outlookPilot';
-// Optional external scheduler. No user cookie is accepted as authorization here.
+import { pilotConfig, runSync, noStore, respondError } from '../../../lib/outlookPilot';
+import { requireScheduledPilot } from '../../../lib/outlookPilotCore.mjs';
+// Vercel Schedules invokes this independently of browser sessions. The preview
+// branch, 24-hour deadline and secret must all match before touching any data.
 export default async function handler(req,res) {
   noStore(res); if(req.method!=='POST') return res.status(405).end();
-  try {const c=pilotConfig(); requireSyncSecret(req,c); return res.status(200).json(await runSync(c));}
-  catch(e){return respondError(res,e);}
+  try {
+    requireScheduledPilot(req.headers);
+    const c=pilotConfig();
+    const result=await runSync(c);
+    return res.status(200).json({ok:true,...result});
+  } catch(e){return respondError(res,e);}
 }
