@@ -27,3 +27,9 @@ This is a release candidate, not an enabled integration. The pilot continues on 
 - The admin queue currently shows the 200 most recent records; high-volume review needs pagination/monitoring before broad use. Measure queue backlog and storage volume in the staged rollout. Confirm access/log retention and plan capacity before enabling automatic production.
 
 Run `node --test tests/outlook-pilot.test.mjs tests/outlook-intake.test.mjs tests/ticket-allocator.test.mjs`, `npm run build`, and the local HTTP smoke with fake configuration. No real integrations are necessary for these tests.
+
+### Integrated Tickets UI smoke test (local only)
+
+The Outlook intake is a subview of Tickets (`/?tab=outlook`); the old `/outlook-live` URL redirects there, retaining the Microsoft callback result. It shares the main desktop/mobile shell and theme. One shared hook handles reads and actions across both responsive layouts; direct Outlook links defer unrelated Sheets reads until the user returns to the main workspace.
+
+To run the optional browser smoke test, use a local isolated build with `NEXT_PUBLIC_OUTLOOK_LIVE_ENABLED=true` and no production credentials. Install Playwright separately (not a runtime dependency), build, and start Next on loopback port 3479, then run `node tests/outlook-ui-smoke.cjs`. All API calls are intercepted by synthetic fixtures. It checks the desktop and mobile layouts, theme switch, legacy redirect, single status fetch and sync, error preservation, returning to Tickets, and viewer access. It never uses the production URL or production credentials.

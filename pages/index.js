@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import Head from 'next/head';
 import { useRouter } from 'next/router';
+import OutlookLivePanel, { useOutlookLive } from '../components/OutlookLivePanel';
 
 
 
@@ -83,7 +84,7 @@ const STORE_CHAINS = [
 // Width of the swipe-reveal action tray in px (module-level so it's never recreated)
 const SWIPE_W = 200;
 
-const TAB_IDS = ['home', 'scan', 'inventory', 'warehouse', 'history', 'tickets', 'settings'];
+const TAB_IDS = ['home', 'scan', 'inventory', 'warehouse', 'history', 'tickets', 'outlook', 'settings'];
 const INVENTORY_CACHE_KEY = 'trackmate_inventory_cache_v1';
 const MACHINE_CATEGORIES = ['CashDro', "McDonald's"];
 
@@ -266,6 +267,9 @@ export default function Home() {
     });
   };
   const [tab, setTab] = useState('home');
+  const outlookAllowed = process.env.NEXT_PUBLIC_OUTLOOK_LIVE_ENABLED === 'true'
+    ? (currentUser ? currentUser.role === 'admin' : null) : false;
+  const outlook = useOutlookLive(tab === 'outlook' && outlookAllowed === true);
   const [step, setStep] = useState(1);
   const [imagePreview, setImagePreview] = useState(null);
   const [imageBase64, setImageBase64] = useState(null);
@@ -619,6 +623,21 @@ export default function Home() {
     }
   };
 
+  // An Outlook deep link doesn't need unrelated inventory/parts/stores.
+  // Initialize the ordinary workspace once the user returns to it.
+  const mainInitialLoaded = useRef(false);
+  const loadMainInitial = () => {
+    if (mainInitialLoaded.current) return;
+    mainInitialLoaded.current = true;
+    loadStores();
+    loadInventory();
+    loadNotes();
+    loadItems();
+    loadParts();
+    loadLogLinks();
+    loadAccess();
+  };
+
   // Φόρτωση συνδεδεμένου χρήστη και καταστημάτων
   useEffect(() => {
     // Φόρτωση dark mode preference
@@ -632,13 +651,7 @@ export default function Home() {
       .then(data => { if (data) setCurrentUser(data.user); })
       .catch(() => {});
 
-    loadStores();
-    loadInventory();
-    loadNotes();
-    loadItems();
-    loadParts();
-    loadLogLinks();
-    loadAccess();
+    if (new URLSearchParams(window.location.search).get('tab') !== 'outlook') loadMainInitial();
 
     // Καταχώρηση Service Worker για αυτόματο update
     if ('serviceWorker' in navigator) {
@@ -2070,7 +2083,7 @@ ${table}
         } catch (e) {}
       }
 
-      if (busy) return;
+      if (busy || tab === 'outlook') return;
 
       const jobs = [];
       if (tab === 'home' || tab === 'inventory' || tab === 'warehouse') {
@@ -2233,7 +2246,8 @@ ${table}
       setPullRefreshing(true);
       setPullDistance(0);
       try {
-        await Promise.all([loadInventory(), loadParts(), loadLogLinks()]);
+        if (tab === 'outlook') { if (outlookAllowed) await outlook.load(); }
+        else await Promise.all([loadInventory(), loadParts(), loadLogLinks()]);
       } finally {
         // Guarantee spinner is hidden even if one of the load calls throws
         setPullRefreshing(false);
@@ -2275,6 +2289,7 @@ ${table}
     const nextTab = TAB_IDS.includes(queryTab) ? queryTab : 'home';
 
     if (nextTab !== tab) setTab(nextTab);
+    if (nextTab !== 'outlook') loadMainInitial();
     if (nextTab === 'home' || nextTab === 'inventory' || nextTab === 'warehouse') {
       loadInventory();
       loadParts();
@@ -2549,6 +2564,11 @@ ${table}
       )}
       {historyError && tab === 'history' && (
         <div className="error-banner">⚠️ {historyError}</div>
+      )}
+
+      {tab === 'outlook' && (
+        <OutlookLivePanel model={outlook} authorized={outlookAllowed}
+          onBack={()=>handleTabClick('tickets')} callbackError={router.query.error} />
       )}
 
       {tab === 'home' && (
@@ -3873,7 +3893,7 @@ ${table}
                 <div className="tk-subtitle">Αιτήματα από τις φόρμες των καταστημάτων</div>
               </div>
               <div className="tk-header-actions">
-                {process.env.NEXT_PUBLIC_OUTLOOK_LIVE_ENABLED === 'true' && currentUser?.role === 'admin' && <a className="tk-btn" href="/outlook-live">Εισερχόμενα Outlook</a>}
+                {outlookAllowed && <button type="button" className="tk-btn" onClick={()=>handleTabClick('outlook')}>✉️ Εισερχόμενα Outlook</button>}
                 {process.env.NEXT_PUBLIC_OUTLOOK_PILOT_ENABLED === 'true' && currentUser?.role === 'admin' && <a className="tk-btn" href="/outlook-pilot">Σύνδεση με Outlook (TEST)</a>}
                 <button className="tk-btn" onClick={copyFormLink} title="Το link της φόρμας αιτήματος για τα καταστήματα">{formLinkState === 'copied' ? '✓ Αντιγράφηκε' : formLinkState === 'error' ? '⚠️ Σφάλμα' : '🔗 Link φόρμας'}</button>
                 <button className="tk-btn" onClick={loadTickets} disabled={loadingTickets}>{loadingTickets ? 'Φόρτωση…' : '↻ Ανανέωση'}</button>
@@ -4105,7 +4125,7 @@ ${table}
               <span className="sb-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg></span>
               <span className="sb-label">Ιστορικό</span>
             </button>
-            <button className={`sb-item ${tab==='tickets'?'active':''}`} onClick={()=>handleTabClick('tickets')} data-tip="Tickets" aria-label="Tickets">
+            <button className={`sb-item ${(tab==='tickets'||tab==='outlook')?'active':''}`} onClick={()=>handleTabClick('tickets')} data-tip="Tickets" aria-label="Tickets">
               <span className="sb-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 8l9 6 9-6"/><rect x="3" y="5" width="18" height="14" rx="2"/></svg></span>
               <span className="sb-label">Tickets</span>
               {openTicketsCount > 0 && <span className="sb-badge">{openTicketsCount}</span>}
@@ -4139,7 +4159,7 @@ ${table}
         <div className="desktop-main">
           <div className="desktop-header">
             <div className="desktop-title">
-              {tab==='home'?'Αρχική':tab==='scan'?'Scan':tab==='inventory'?'Κινήσεις':tab==='warehouse'?'Αποθήκη':tab==='history'?'Ιστορικό':tab==='tickets'?'Tickets':'Ρυθμίσεις'}
+              {tab==='home'?'Αρχική':tab==='scan'?'Scan':tab==='inventory'?'Κινήσεις':tab==='warehouse'?'Αποθήκη':tab==='history'?'Ιστορικό':tab==='tickets'?'Tickets':tab==='outlook'?'Εισερχόμενα Outlook':'Ρυθμίσεις'}
             </div>
             {(tab==='inventory' || tab==='warehouse') && (
               <div className="desktop-header-actions">
@@ -4205,7 +4225,7 @@ ${table}
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
               <span>Ιστορικό</span>
             </button>
-            <button className={`mob-nav-btn ${tab==='tickets'?'active':''}`} onClick={()=>handleTabClick('tickets')}>
+            <button className={`mob-nav-btn ${(tab==='tickets'||tab==='outlook')?'active':''}`} onClick={()=>handleTabClick('tickets')}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 8l9 6 9-6"/><rect x="3" y="5" width="18" height="14" rx="2"/></svg>
               <span>Tickets</span>
             </button>
@@ -6089,6 +6109,37 @@ ${table}
           .tk-quick .primary { margin-left: 0; flex-basis: 100%; }
           .tk-segment { grid-template-columns: repeat(2, 1fr); }
         }
+        /* Outlook intake reuses the Tickets design tokens and navigation. */
+        .outlook-page { min-width: 0; }
+        .outlook-connection { margin-bottom: 20px; }
+        .outlook-connection-head { align-items: flex-start; flex-wrap: wrap; }
+        .outlook-timestamps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+        .outlook-timestamps > div { background: var(--glass2); border: 1px solid var(--border); border-radius: var(--r); padding: 10px 12px; display: grid; gap: 4px; }
+        .outlook-timestamps span, .outlook-field span { font-size: 11px; color: var(--t3); }
+        .outlook-timestamps strong, .outlook-field strong { font-size: 13px; font-weight: 600; color: var(--t1); overflow-wrap: anywhere; }
+        .outlook-queue-heading { margin: 0 0 12px; }
+        .outlook-queue-heading h2 { font-size: 16px; font-weight: 800; color: var(--t1); }
+        .outlook-queue-heading p { font-size: 12px; margin-top: 4px; color: var(--t3); line-height: 1.5; }
+        .outlook-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        .outlook-stats .tk-stat:disabled { cursor: default; opacity: .7; transform: none; }
+        .outlook-records { display: grid; gap: 10px; }
+        .outlook-record-title { min-width: 0; overflow-wrap: anywhere; }
+        .outlook-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+        .outlook-field { display: grid; gap: 4px; min-width: 0; border-top: 1px solid var(--border); padding-top: 9px; }
+        .outlook-field.problem { grid-column: 1 / -1; }
+        .outlook-field strong { white-space: pre-wrap; }
+        .outlook-actions { gap: 8px; }
+        @media (max-width: 760px) {
+          .outlook-header { flex-wrap: wrap; }
+          .outlook-stats, .outlook-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+          .outlook-timestamps { grid-template-columns: 1fr; }
+        }
+        @media (max-width: 420px) {
+          .outlook-connection-head .tk-header-actions > button { flex: 1 1 auto; }
+          .outlook-field { grid-column: 1 / -1; }
+          .outlook-actions .tk-btn { white-space: normal; }
+        }
+
         .light .tk-detail, .light .tk-item, .light .tk-stat { background: rgba(255,255,255,0.9); }
         .light .tk-item.selected { background: rgba(124,58,237,0.05); }
         .light .tk-problem, .light .tk-segment { background: #f3f2fa; }
