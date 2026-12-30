@@ -165,6 +165,11 @@ test('classifier detects natural Greek and English symptoms without a fixed subj
   ['Ενημέρωση [test]','Το μηχάνημα κρατάει τα χαρτονομίσματα.'],
   ['[test] CashDro 5','Δεν δίνει ρέστα.'],
   ['Help [test]','The machine is jammed.'],
+  ['Προβλημα με το μηχανημα.','Το cashdro δεν βγάζει τα χαρτονομίσματα με serial FIXTURE123 τηλεφωνο 0000000000'],
+  ['Βοήθεια','Το μηχάνημα ΔΕ ΒΓΑΖΕΙ ΚΑΘΟΛΟΥ ΡΕΣΤΑ.'],
+  ['CashDro 5','Δεν μπορεί να βγάλει τα κέρματα.'],
+  ['CashDro','Σταμάτησε να δουλεύει.'],
+  ['Support','The machine cannot dispense cash.'],
  ]) assert.equal(classifyPilotEmail(subject,body),'ticket',subject);
 });
 test('ambiguous and mixed business messages stay in review; only clear unrelated communications are separated',()=>{
@@ -173,6 +178,11 @@ test('ambiguous and mixed business messages stay in review; only clear unrelated
   ['[test] Παραγγελία','Το CashDro δεν λειτουργεί, στείλτε μας προσφορά.'],
   ['[test] Ενημέρωση','Η βλάβη λύθηκε, λειτουργεί κανονικά.'],
   ['[test] CashDro','Ίσως δεν λειτουργεί σωστά.'],
+  ['CashDro','Ίσως δεν βγάζει τα χαρτονομίσματα.'],
+  ['CashDro','Δεν βγάζει τα χαρτονομίσματα, στείλτε μας προσφορά.'],
+  ['CashDro','Δεν βγάζει τα χαρτονομίσματα πλέον; Το πρόβλημα λύθηκε.'],
+  ['CashDro','Ευχαριστούμε για την ενημέρωση.'],
+  ['Πρόβλημα με το μηχάνημα','Ευχαριστούμε πολύ.'],
   ['[test] Βλάβη CashDro',''],
   ['[test] Άλλο','Βλέπε συνημμένο.'],
  ]) assert.equal(classifyPilotEmail(subject,body),'review',subject);
