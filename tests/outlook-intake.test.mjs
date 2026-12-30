@@ -58,6 +58,10 @@ test('natural request is incomplete; invoice is non-ticket, test marker ignored,
  const support=msg('A'), invoice=msg('B',{subject:'Τιμολόγιο'}), reply=msg('C',{subject:'Re: CashDro Ticket'}), synthetic=msg('D',{subject:'CashDro Ticket [TEST]'});
  assert.equal(asRecord(c,synthetic,scan).state,STATES.excluded);
  assert.equal(classifyRecord(c,asRecord(c,support,scan),detail(support)).state,STATES.ready);
+ const natural=msg('N',{subject:'Προβλημα με το μηχανημα.'});
+ assert.equal(classifyRecord(c,asRecord(c,natural,scan),detail(natural,'Το cashdro δεν βγάζει τα χαρτονομίσματα με serial FIXTURE123 τηλεφωνο 0000000000')).state,STATES.ready);
+ const unverified=msg('S',{subject:'Προβλημα με το μηχανημα.',from:{emailAddress:{address:c.mailbox}}});
+ assert.equal(classifyRecord(c,asRecord(c,unverified,scan),detail(unverified,'Το cashdro δεν βγάζει τα χαρτονομίσματα.')).state,STATES.review);
  assert.equal(classifyRecord(c,asRecord(c,invoice,scan),detail(invoice,'Σας στέλνω συνημμένο το τιμολόγιο.')).state,STATES.nonTicket);
  assert.equal(classifyRecord(c,asRecord(c,reply,scan),detail(reply)).state,STATES.review);
  const f=fixture();await f.storage.append([asRecord(c,support,scan)]);
