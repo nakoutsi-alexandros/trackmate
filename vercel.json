@@ -1,0 +1,10 @@
+{
+  "schedules": {
+    "outlook-live-intake": {
+      "schedule": "*/15 * * * *",
+      "timezone": "UTC",
+      "path": "/api/outlook-live/run",
+      "requestMethod": "POST"
+    }
+  }
+}
