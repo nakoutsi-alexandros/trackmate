@@ -15,7 +15,7 @@ export default function LoginPage() {
       setSessionExpired(true);
     }
     fetch('/api/auth/me')
-      .then((res) => { if (res.ok) router.replace('/'); })
+      .then((res) => { if (res.ok) router.replace(process.env.NEXT_PUBLIC_OUTLOOK_PILOT_ENABLED === 'true' ? '/outlook-pilot' : '/'); })
       .catch(() => {});
   }, [router.isReady, router.query.expired]);
 
@@ -35,7 +35,7 @@ export default function LoginPage() {
         setLoading(false);
         return;
       }
-      router.replace('/');
+      router.replace(data.redirect === '/outlook-pilot' ? '/outlook-pilot' : '/');
     } catch {
       setError('Σφάλμα δικτύου. Δοκιμάστε ξανά.');
       setLoading(false);
