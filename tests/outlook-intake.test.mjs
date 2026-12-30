@@ -20,6 +20,11 @@ test('production and scheduler are explicitly isolated, fail closed; shadow cann
  assert.throws(()=>liveConfig({...env,OUTLOOK_LIVE_ENABLED:'false'}),/disabled/);
  assert.throws(()=>liveConfig({...env,OUTLOOK_LIVE_INTAKE_SHEET_ID:env.GOOGLE_SHEET_ID}),/configuration/);
  assert.throws(()=>requireLiveScheduler({},env),/unauthorized/);
+ const scheduled={...env,CRON_SECRET:'v'.repeat(48),OUTLOOK_LIVE_AUTO_CREATE:'false'};
+ assert.equal(requireLiveScheduler({authorization:'Bearer '+scheduled.CRON_SECRET},scheduled).autoCreate,false);
+ assert.throws(()=>requireLiveScheduler({authorization:'Bearer wrong'},scheduled),/unauthorized/);
+ assert.throws(()=>requireLiveScheduler({authorization:'Bearer '+scheduled.CRON_SECRET},{...scheduled,VERCEL_ENV:'preview'}),/disabled/);
+ assert.throws(()=>requireLiveScheduler({authorization:'Bearer '+scheduled.CRON_SECRET},{...scheduled,OUTLOOK_LIVE_SCHEDULE_ENABLED:'false'}),/disabled/);
  assert.throws(()=>requireLiveScheduler({authorization:'Bearer '+env.OUTLOOK_LIVE_SCHEDULER_SECRET},{...env,OUTLOOK_LIVE_SCHEDULE_ENABLED:'false'}),/disabled/);
  assert.equal(liveConfig({...env,OUTLOOK_LIVE_WRITE_ENABLED:'false'}).autoCreate,false);
 });
