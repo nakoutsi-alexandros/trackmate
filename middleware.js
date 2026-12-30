@@ -64,7 +64,7 @@ export async function middleware(request) {
   }
 
   // Outlook pilot scheduler: the exact route validates its own independent secret.
-  if (pathname === '/api/outlook-pilot/run') return NextResponse.next();
+  if (pathname === '/api/outlook-pilot/run' || pathname === '/api/outlook-live/run') return NextResponse.next();
 
   // Επιτρεπόμενα public paths
   if (publicPaths.some((p) => pathname === p || pathname.startsWith(p + '/') || (p.startsWith('/api/') && pathname.startsWith(p)))) {
