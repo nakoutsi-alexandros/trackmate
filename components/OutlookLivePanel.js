@@ -1,2 +1,175 @@
-// Temporary placeholder, replaced before merge.
-export default function Placeholder(){return null;}
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+const LABELS = {
+  review: 'Προς έλεγχο', ready: 'Έτοιμα για ticket', pending: 'Σε αναμονή',
+  created: 'Δημιουργήθηκαν', linked: 'Συνδέθηκαν', non_ticket: 'Δεν είναι ticket',
+};
+const STATUS_CLASS = {
+  review: 'st-missing', ready: 'st-new', pending: 'st-progress',
+  created: 'st-progress', linked: 'st-closed', non_ticket: 'st-closed',
+};
+const FIELDS = {
+  store: 'Κατάστημα', address: 'Διεύθυνση', postalCode: 'ΤΚ',
+  contactName: 'Υπεύθυνος', contactPhone: 'Τηλέφωνο',
+  serialNumber: 'Σειριακός', problem: 'Πρόβλημα',
+};
+const ERRORS = {
+  disabled: 'Η λειτουργία δεν είναι ενεργή.',
+  unauthorized: 'Δεν επιτρέπεται η πρόσβαση.',
+  configuration: 'Λείπει η ρύθμιση παραγωγής.',
+  busy: 'Υπάρχει ενεργός ή εκκρεμής συγχρονισμός.',
+  reconnect: 'Απαιτείται επανασύνδεση με Outlook.',
+  graph_retry: 'Το Outlook δεν είναι προσωρινά διαθέσιμο.',
+  invalid_decision: 'Η ενέργεια δεν επιτρέπεται για αυτό το μήνυμα.',
+  storage_error: 'Δεν ήταν δυνατή η πρόσβαση στο αρχείο εισαγωγής. Δοκιμάστε ξανά αργότερα.',
+  wrong_sheet: 'Το αρχείο εισαγωγής δεν έχει τη σωστή ρύθμιση.',
+  token_error: 'Η σύνδεση Microsoft δεν ολοκληρώθηκε. Δοκιμάστε ξανά.',
+};
+const messageFor = (code, fallback) => typeof code === 'string' && Object.hasOwn(ERRORS, code) ? ERRORS[code] : fallback;
+const time = value => value ? new Date(value).toLocaleString('el-GR') : '—';
+
+// Home renders desktop and mobile layouts simultaneously. Keep all network
+// requests, filters and in-flight locking in one hook, above both layouts.
+export function useOutlookLive(active) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [filter, setFilter] = useState('review');
+  const working = useRef(false);
+
+  const read = useCallback(async () => {
+    const r = await fetch('/api/outlook-live', { cache: 'no-store' });
+    const d = await r.json();
+    if (!r.ok) throw Error(messageFor(d.code, 'Δεν ήταν δυνατή η φόρτωση.'));
+    setData(d);
+  }, []);
+
+  const load = useCallback(async () => {
+    if (working.current) return;
+    working.current = true;
+    setBusy(true);
+    setError('');
+    try { await read(); }
+    catch (e) { setError(e.message); }
+    finally { working.current = false; setBusy(false); }
+  }, [read]);
+
+  useEffect(() => {
+    if (active) load();
+    else { setData(null); setError(''); }
+  }, [active, load]);
+
+  const action = async (kind, payload = {}) => {
+    if (!active || working.current) return;
+    working.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const r = await fetch('/api/outlook-live' + (kind === 'connect' ? '/start' : ''), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: kind, ...payload }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw Error(messageFor(d.code, 'Η ενέργεια απέτυχε.'));
+      if (kind === 'connect') { window.location.assign(d.url); return; }
+      await read();
+    } catch (e) { setError(e.message); }
+    finally { working.current = false; setBusy(false); }
+  };
+
+  return { data, error, busy, filter, setFilter, load, action };
+}
+
+export default function OutlookLivePanel({ model, onBack, callbackError, authorized }) {
+  const { data, error, busy, filter, setFilter, load, action } = model;
+  const records = data?.records?.filter(r => r.state === filter) || [];
+  const connection = !data ? 'Έλεγχος σύνδεσης' : data.needsReconnect
+    ? 'Χρειάζεται επανασύνδεση' : data.connected ? 'Συνδεδεμένο' : 'Μη συνδεδεμένο';
+  const connectionClass = data?.connected && !data.needsReconnect ? 'st-new' : 'st-missing';
+  const callbackMessage = typeof callbackError === 'string'
+    ? messageFor(callbackError, 'Η σύνδεση Microsoft δεν ολοκληρώθηκε.') : '';
+  return (
+    <div className="fade-in tk-page outlook-page">
+      <div className="tk-header outlook-header">
+        <div>
+          <div className="tk-title">Εισερχόμενα Outlook</div>
+          <div className="tk-subtitle">Διαχείριση αιτημάτων υποστήριξης μέσω email</div>
+        </div>
+        <div className="tk-header-actions">
+          <button type="button" className="tk-btn" onClick={onBack}>← Tickets</button>
+          {authorized && <button type="button" className="tk-btn" onClick={load} disabled={busy}>↻ Ανανέωση</button>}
+        </div>
+      </div>
+      {!authorized ? <div className="tk-empty">{authorized === null ? 'Φόρτωση…' : 'Η πρόσβαση στο Outlook είναι διαθέσιμη μόνο στον εξουσιοδοτημένο διαχειριστή.'}</div> : <>
+        {(error || callbackMessage) && <div className="error-banner" role="alert">⚠️ {error || callbackMessage}</div>}
+        <section className="tk-detail outlook-connection">
+          <div className="tk-detail-head outlook-connection-head">
+            <div>
+              <div className="tk-detail-id-row"><span className={'tk-status ' + connectionClass}>{connection}</span></div>
+              <div className="tk-detail-store">Σύνδεση Microsoft Outlook</div>
+              <div className="tk-subtitle">{data?.autoCreate ? 'Αυτόματη δημιουργία ενεργή' : data?.writeEnabled ? 'Δημιουργία μόνο μετά από έλεγχο' : 'Δοκιμαστική λειτουργία · Χωρίς δημιουργία tickets'}</div>
+            </div>
+            <div className="tk-header-actions">
+              <button type="button" className="tk-btn" disabled={busy || !data || data.busy} onClick={() => action('connect')}>
+                {data?.connected ? 'Επανασύνδεση' : 'Σύνδεση Outlook'}
+              </button>
+              <button type="button" className="tk-btn primary" disabled={busy || !data?.connected || data?.needsReconnect || data?.busy} onClick={() => action('sync')}>
+                {busy ? 'Επεξεργασία…' : '↻ Έλεγχος νέων email'}
+              </button>
+            </div>
+          </div>
+          <div className="outlook-timestamps">
+            <div><span>Τελευταίος επιτυχής έλεγχος</span><strong>{time(data?.lastSync)}</strong></div>
+            <div><span>Ελεγμένα έως</span><strong>{time(data?.cursor)}</strong></div>
+          </div>
+          {data?.busy && <div className="tk-subtitle">Υπάρχει ενεργός ή εκκρεμής συγχρονισμός.</div>}
+          {data?.lastResult?.ok === false && <div className="error-banner" role="alert">{messageFor(data.lastResult.code, 'Ο τελευταίος έλεγχος απέτυχε.')}</div>}
+        </section>
+
+        <div className="outlook-queue-heading">
+          <h2>Ουρά email</h2>
+          <p>Τα αμφίβολα αιτήματα και οι απαντήσεις παραμένουν προς έλεγχο. Εμφανίζονται έως 200 πρόσφατες καταχωρήσεις.</p>
+        </div>
+        <div className="tk-stats outlook-stats">
+          {Object.entries(LABELS).map(([v, label]) => (
+            <button type="button" key={v} className={'tk-stat ' + STATUS_CLASS[v] + (filter === v ? ' active' : '')}
+              aria-pressed={filter === v} disabled={!data} onClick={() => setFilter(v)}>
+              <span className="tk-stat-num">{data ? (data.counts?.[v] || 0) : '—'}</span>
+              <span className="tk-stat-label">{label}</span>
+            </button>
+          ))}
+        </div>
+        <div className="outlook-records" aria-live="polite">
+          {records.map(r => <article className="tk-detail outlook-record" key={r.key}>
+            <div className="tk-detail-head">
+              <div className="outlook-record-title">
+                <div className="tk-detail-id-row">
+                  <span className={'tk-status ' + STATUS_CLASS[r.state]}>{LABELS[r.state]}</span>
+                  {r.ticketId && <span className="tk-id">{r.ticketId}</span>}
+                </div>
+                <h3 className="tk-detail-store">{r.subject || '(Χωρίς θέμα)'}</h3>
+                <p className="tk-item-meta">{r.from} · {time(r.receivedAt)}</p>
+              </div>
+            </div>
+            <div className="outlook-fields">
+              {Object.entries(FIELDS).filter(([k]) => r.fields?.[k]).map(([k, label]) =>
+                <div className={k === 'problem' ? 'outlook-field problem' : 'outlook-field'} key={k}>
+                  <span>{label}</span><strong>{r.fields[k]}</strong>
+                </div>)}
+            </div>
+            {r.reason === 'reply_or_forward' && <div className="tk-missing-banner">Απάντηση ή προώθηση: ελέγξτε το αρχικό ticket.</div>}
+            {['unexpected_body','message_unavailable'].includes(r.reason) && <div className="tk-missing-banner">Το μήνυμα χρειάζεται χειροκίνητο έλεγχο στο Outlook.</div>}
+            {['review','ready','non_ticket'].includes(r.state) && <div className="tk-quick outlook-actions">
+              <button type="button" className="tk-btn" disabled={busy || data.busy} onClick={() => action('decide', {key:r.key, decision:'link'})}>Σύνδεση με υπάρχον ticket</button>
+              <button type="button" className="tk-btn" disabled={busy || data.busy} onClick={() => action('decide', {key:r.key, decision:'non_ticket'})}>Δεν είναι ticket</button>
+              <button type="button" className="tk-btn" disabled={busy || data.busy} onClick={() => action('decide', {key:r.key, decision:'retry'})}>Νέος έλεγχος</button>
+              {data.writeEnabled && r.fields?.problem && r.reason !== 'reply_or_forward' &&
+                <button type="button" className="tk-btn primary" disabled={busy || data.busy} onClick={() => action('decide', {key:r.key, decision:'ticket'})}>Δημιουργία ticket</button>}
+            </div>}
+          </article>)}
+          {records.length === 0 && <div className="tk-empty">{!data ? (busy ? 'Φόρτωση…' : 'Δεν ήταν δυνατή η φόρτωση της ουράς.') : 'Δεν υπάρχουν καταχωρήσεις σε αυτήν την κατηγορία.'}</div>}
+        </div>
+      </>}
+    </div>
+  );
+}
