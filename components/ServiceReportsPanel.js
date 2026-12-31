@@ -1,0 +1,181 @@
+import {useCallback,useEffect,useRef,useState} from 'react';
+import {emptyReport,coverageOptions,locationOptions,normalizeDetails,normalizeSubmission,createSnapshot,reportSummary,searchKey,POINT_LIMIT} from '../lib/serviceReportsCore.mjs';
+import {printReport} from '../lib/serviceReportsPrint.mjs';
+
+export const REPORTS_VISIBLE=process.env.NEXT_PUBLIC_SERVICE_REPORTS_ENABLED==='true'||process.env.NEXT_PUBLIC_VERCEL_ENV==='preview'||process.env.NODE_ENV==='development';
+const SAMPLE_TICKETS=[{ticketId:'TEST-001',store:'Δοκιμαστικό κατάστημα',address:'Δοκιμαστική οδός 1',contactName:'Δοκιμαστικός υπεύθυνος',contactPhone:'0000000000',serialNumber:'TEST-SN-001',model:'CashDro 5',problem:'Το μηχάνημα δεν δέχεται χαρτονομίσματα.'}];
+const SAMPLE_MACHINES=[{serialNumber:'TEST-SN-001',model:'CashDro 5',store:'Δοκιμαστικό κατάστημα'}];
+const SAMPLE_STORES=[{name:'Δοκιμαστικό κατάστημα',address:'Δοκιμαστική οδός 1',phone:'0000000000'}];
+const initialSignatures=()=>({technician:[],customer:[]});
+const emptyPart=()=>({code:'',description:'',quantity:'1',price:'',discount:'0'});
+
+export function useServiceReports(active,user){
+  const [mode,setMode]=useState(null), [reports,setReports]=useState([]),[demoReports,setDemoReports]=useState([]);
+  const [view,setView]=useState('new'),[phase,setPhase]=useState('edit'),[form,setForm]=useState(()=>emptyReport()),[signatures,setSignatures]=useState(initialSignatures);
+  const [locked,setLocked]=useState(false);
+  const [confirmed,setConfirmed]=useState(false),[selected,setSelected]=useState(null),[search,setSearch]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const id=useRef(null), pending=useRef(false), owner=useRef(null), request=useRef(0);
+  const canAccess=!!user&&['admin','editor'].includes(user.role);
+  const reset=useCallback(name=>{
+    id.current=null;setLocked(false);setForm(emptyReport(name||''));setPhase('edit');setSignatures(initialSignatures());setConfirmed(false);setSelected(null);setError('');setView('new');
+  },[]);
+  useEffect(()=>{
+    const key=user?.username||null;
+    if(owner.current!==key){owner.current=key;request.current++;setMode(null);setReports([]);setDemoReports([]);reset(user?.fullName||user?.username);}
+  },[user?.username,user?.fullName,reset]);
+  const reload=useCallback(async()=>{
+    const n=++request.current;
+    try{
+      const response=await fetch('/api/service-reports',{cache:'no-store'}),data=await response.json();
+      if(n!==request.current)return;
+      if(!response.ok)throw new Error(data.error||'Δεν φορτώθηκαν τα δελτία.');
+      setMode(data.mode);setReports(data.reports||[]);setError('');
+    }catch(e){if(n===request.current)setError(e.message||'Δεν φορτώθηκαν τα δελτία.');}
+  },[]);
+  useEffect(()=>{if(active&&canAccess)reload();},[active,canAccess,reload]);
+  const update=(key,value)=>{if(locked||pending.current)return;setForm(f=>({...f,[key]:value}));if(key==='signerCustomer'||key==='signerTechnician'){setSignatures(s=>({...s,[key==='signerCustomer'?'customer':'technician']:[]}));setConfirmed(false);}setError('');};
+  const useTicket=t=>{
+    if(!t)return;
+    setForm(f=>({...f,ticketId:t.ticketId||'',customer:t.store||'',address:t.address||'',contact:t.contactName||'',phone:t.contactPhone||'',serial:t.serialNumber||'',product:t.model||'',problem:t.problem||t.subject||'',signerCustomer:t.contactName||''}));setError('');
+  };
+  const useMachine=t=>{if(t)setForm(f=>({...f,serial:t.serialNumber||'',product:t.model||'',customer:t.store||f.customer}));};
+  const useStore=t=>{if(t)setForm(f=>({...f,customer:t.name,address:t.address||'',phone:t.phone||''}));};
+  const review=()=>{
+    try{const clean=normalizeDetails(form);setForm(clean);setPhase('sign');setSignatures(initialSignatures());setConfirmed(false);setError('');}
+    catch(e){setError(e.message);}
+  };
+  const edit=()=>{if(locked||pending.current)return;setPhase('edit');setSignatures(initialSignatures());setConfirmed(false);setError('');};
+  const save=async()=>{
+    if(pending.current||!canAccess||!mode)return;
+    setError('');
+    if(!id.current)id.current=window.crypto.randomUUID();
+    let submission;
+    try{submission=normalizeSubmission({id:id.current,details:form,signatures,confirmed});}
+    catch(e){setError(e.message);return;}
+    pending.current=true;setBusy(true);setLocked(true);
+    try{
+      let report;
+      if(mode==='demo'){
+        report=createSnapshot(submission,{username:'demo',fullName:'Δοκιμή'});
+        setDemoReports(prev=>[report,...prev.filter(r=>r.id!==report.id)]);
+      }else{
+        const response=await fetch('/api/service-reports',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(submission)});
+        const data=await response.json();if(!response.ok)throw new Error(data.error||'Δεν αποθηκεύτηκε.');
+        report=data.report;setReports(prev=>[reportSummary(report),...prev.filter(r=>r.id!==report.id)]);
+      }
+      setLocked(false);setSelected(report);setView('history');setPhase('saved');setSignatures(initialSignatures());setConfirmed(false);
+    }catch(e){setError(e.message||'Δεν επιβεβαιώθηκε η αποθήκευση. Δοκίμασε ξανά.');}
+    finally{pending.current=false;setBusy(false);}
+  };
+  const open=async reportId=>{
+    setError('');setSelected(null);if(mode==='demo'){setSelected(demoReports.find(r=>r.id===reportId)||null);return;}
+    setBusy(true);
+    try{const r=await fetch('/api/service-reports?id='+encodeURIComponent(reportId),{cache:'no-store'}),data=await r.json();if(!r.ok)throw new Error(data.error);setSelected(data.report);}
+    catch(e){setError(e.message||'Δεν φορτώθηκε το δελτίο.');}
+    finally{setBusy(false);}
+  };
+  const startNew=()=>reset(['demo','test'].includes(mode)?'Δοκιμαστικός τεχνικός':user?.fullName||user?.username);
+  // Demo must never prefill real staff or client data.
+  useEffect(()=>{if(['demo','test'].includes(mode)&&phase==='edit'&&!form.customer&&!form.work)setForm(f=>({...f,technician:'Δοκιμαστικός τεχνικός',signerTechnician:'Δοκιμαστικός τεχνικός'}));},[mode,phase,form.customer,form.work]);
+  return {mode,canAccess,view,setView,phase,form,update,useTicket,useMachine,useStore,review,edit,signatures,setSignature:(key,value)=>{if(locked||pending.current)return;setSignatures(s=>({...s,[key]:value}));setConfirmed(false);},confirmed,setConfirmed,save,busy,locked,error,setError,reports:mode==='demo'?demoReports.map(reportSummary):reports,selected,open,clearSelected:()=>setSelected(null),search,setSearch,startNew,reload};
+}
+
+function SignaturePad({label,value,onChange,disabled}){
+  const ref=useRef(null), drawing=useRef(null), [draft,setDraft]=useState(null);
+  const location=e=>{
+    const rect=ref.current.getBoundingClientRect();
+    return [Math.max(0,Math.min(600,Math.round((e.clientX-rect.left)*600/rect.width))),Math.max(0,Math.min(200,Math.round((e.clientY-rect.top)*200/rect.height)))];
+  };
+  const down=e=>{
+    if(disabled||e.button!==0||drawing.current||value.length>=50||value.flat().length>=POINT_LIMIT)return;
+    e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId);
+    drawing.current={id:e.pointerId,points:[location(e)]};setDraft(drawing.current.points);
+  };
+  const move=e=>{
+    if(drawing.current?.id!==e.pointerId)return;
+    e.preventDefault();
+    let points=drawing.current.points, p=location(e),last=points[points.length-1];
+    if(value.flat().length+points.length>=POINT_LIMIT||Math.hypot(p[0]-last[0],p[1]-last[1])<2)return;
+    drawing.current.points=[...points,p];setDraft(drawing.current.points);
+  };
+  const end=e=>{
+    if(drawing.current?.id!==e.pointerId)return;
+    const points=drawing.current.points;drawing.current=null;setDraft(null);
+    if(points.length>1)onChange([...value,points]);
+  };
+  return <div className="sr-signature"><div className="sr-signature-head"><strong>{label}</strong><button type="button" className="sr-button" disabled={disabled||!value.length} onClick={()=>onChange([])}>Καθαρισμός</button></div>
+    <svg ref={ref} viewBox="0 0 600 200" preserveAspectRatio="none" aria-label={label} role="img" className="sr-sign-pad" onPointerDown={down} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end}>
+      <line x1="20" y1="170" x2="580" y2="170" stroke="#bcc1cc" strokeDasharray="5 6"/>
+      {[...value,...(draft?[draft]:[])].map((s,i)=><polyline key={i} points={s.map(p=>p.join(',')).join(' ')} stroke="#182239" strokeWidth="3" vectorEffect="non-scaling-stroke" strokeLinecap="round" strokeLinejoin="round" fill="none"/>)}
+    </svg><small>Υπογραφή με δάχτυλο, γραφίδα ή ποντίκι.</small></div>;
+}
+const fieldLabels={customer:'Επωνυμία / κατάστημα',address:'Διεύθυνση',contact:'Αρμόδιος πελάτη',phone:'Τηλέφωνο',product:'Είδος / μοντέλο',serial:'Σειριακός αριθμός',registry:'Αρ. μητρώου',problem:'Περιγραφή προβλήματος',technician:'Τεχνικός',work:'Είδος εργασιών / τι έγινε',remarks:'Παρατηρήσεις – σχόλια',shipment:'Δελτίο αποστολής / ημερομηνία',ticketId:'Σχετικό ticket',signerCustomer:'Ονοματεπώνυμο πελάτη',signerTechnician:'Ονοματεπώνυμο για την εταιρεία',date:'Ημερομηνία',start:'Έναρξη εργασίας',end:'Λήξη εργασίας',coverage:'Κάλυψη',location:'Τόπος εργασίας'};
+function Field({k,value,onChange,type='text',required=false,wide=false,options,disabled=false}){
+  return <label className={'sr-field'+(wide?' sr-wide':'')}><span>{fieldLabels[k]}{required?' *':''}</span>{options?<select disabled={disabled} value={value||''} onChange={e=>onChange(k,e.target.value)}>{options.map(v=><option key={v}>{v}</option>)}</select>:type==='textarea'?<textarea disabled={disabled} rows={3} value={value||''} onChange={e=>onChange(k,e.target.value)} required={required}/>:<input disabled={disabled} type={type} value={value||''} onChange={e=>onChange(k,e.target.value)} required={required}/>}</label>;
+}
+function Section({title,children}){return <section className="sr-card"><h3>{title}</h3>{children}</section>;}
+function Details({data}){
+  const get=(k)=>data[k]||'—';
+  return <div className="sr-details">
+    {[
+      ['Στοιχεία πελάτη',['customer','address','contact','phone','coverage']],
+      ['Προϊόν και πρόβλημα',['product','serial','registry','ticketId','problem']],
+      ['Επίσκεψη και εργασίες',['date','location','technician','start','end','work','remarks','shipment']]
+    ].map(([title,keys])=><Section key={title} title={title}><dl className="sr-grid">{keys.map(k=><div key={k} className={['problem','work','remarks'].includes(k)?'sr-wide':''}><dt>{fieldLabels[k]}</dt><dd>{get(k)}</dd></div>)}</dl></Section>)}
+    <Section title="Ανταλλακτικά & υπηρεσίες">{!data.parts.length?<p className="sr-muted">Δεν καταχωρήθηκαν ανταλλακτικά.</p>:data.parts.map((p,i)=><div className="sr-part-summary" key={i}><strong>{p.description}</strong><span>{p.code||'—'} · Ποσότητα {p.quantity}{p.total!==null?' · Τελική αξία '+p.total.toFixed(2)+' €':''}</span></div>)}</Section>
+  </div>;
+}
+export default function ServiceReportsPanel({model:m,tickets,inventory,stores}){
+  const demo=['demo','test'].includes(m.mode),ticketChoices=demo?SAMPLE_TICKETS:tickets,machineChoices=demo?SAMPLE_MACHINES:inventory,storeChoices=demo?SAMPLE_STORES:stores;
+  const [lookup,setLookup]=useState('');
+  useEffect(()=>{setLookup('');},[m.phase]);
+  const scrollToVisible=(selector)=>{const el=[...document.querySelectorAll(selector)].find(e=>e.getClientRects().length);el?.scrollIntoView({block:'start',behavior:'smooth'});};
+  useEffect(()=>{if(m.error)scrollToVisible('.sr-error');},[m.error]);
+  useEffect(()=>{scrollToVisible('.sr-shell');},[m.phase,m.view,m.selected?.id]);
+  const input=(k,options={})=><Field disabled={m.busy||m.locked} key={k} k={k} value={m.form[k]} onChange={m.update} {...options}/>;
+  const part=(i,k,v)=>m.update('parts',m.form.parts.map((p,n)=>n===i?{...p,[k]:v}:p));
+  const filtered=m.reports.filter(r=>searchKey([r.customer,r.number,r.serial,r.ticketId,r.technician].join(' ')).includes(searchKey(m.search)));
+  return <div className="sr-shell">
+    <header className="sr-header"><div><div className="sr-kicker">ΤΕΧΝΙΚΗ ΕΞΥΠΗΡΕΤΗΣΗ</div><h2>Δελτία εξυπηρέτησης</h2><p>Επισκέψεις, εργασίες και υπογραφές σε ένα σημείο.</p></div></header>
+    {!m.canAccess?<p className="sr-card">Η ενότητα είναι διαθέσιμη μόνο στο εξουσιοδοτημένο προσωπικό.</p>:<>
+      {demo&&<div className="sr-notice"><b>ΔΟΚΙΜΑΣΤΙΚΗ ΕΚΔΟΣΗ</b> • Μόνο εικονικά στοιχεία και δοκιμαστικές υπογραφές. {m.mode==='demo'?'Τα δελτία μένουν προσωρινά στη σελίδα και χάνονται με ανανέωση.':'Αποθηκεύονται σε ανεξάρτητο δοκιμαστικό χώρο, όχι στα κανονικά δεδομένα.'}</div>}
+      <nav className="sr-tabs" aria-label="Δελτία"><button aria-pressed={m.view==='new'} onClick={()=>m.phase==='saved'?m.startNew():m.setView('new')} disabled={m.busy}>+ Νέο δελτίο</button><button aria-pressed={m.view==='history'} onClick={()=>m.setView('history')} disabled={m.busy}>Ιστορικό <span>{m.reports.length}</span></button></nav>
+      {m.error&&<div className="sr-error" role="alert">{m.error}{m.locked&&<p>Για να αποφύγουμε διπλοεγγραφή, το δελτίο μένει κλειδωμένο μέχρι να επιβεβαιωθεί η ίδια καταχώρηση.</p>}</div>}
+      {!m.mode?<div className="sr-card"><p>{m.error?'Η ενότητα δεν είναι διαθέσιμη προσωρινά.':'Φόρτωση δελτίων…'}</p><button className="sr-button" onClick={m.reload}>Ανανέωση</button></div>:m.view==='new'?(m.phase==='edit'?<>
+        <Section title="1. Πελάτης και μηχάνημα"><div className="sr-lookup"><label className="sr-field"><span>Αναζήτηση για αυτόματη συμπλήρωση</span><input value={lookup} placeholder="Κατάστημα, serial ή αριθμός ticket" onChange={e=>setLookup(e.target.value)}/></label>
+          {lookup.trim()&&<div className="sr-matches">{ticketChoices.filter(t=>searchKey([t.ticketId,t.store,t.serialNumber].join(' ')).includes(searchKey(lookup))).slice(0,6).map(t=><button key={t.ticketId} className="sr-button" onClick={()=>{m.useTicket(t);setLookup('');}}>Ticket {t.ticketId} · {t.store}</button>)}
+          {machineChoices.filter(t=>searchKey([t.serialNumber,t.store,t.model].join(' ')).includes(searchKey(lookup))).slice(0,6).map(t=><button key={t.serialNumber} className="sr-button" onClick={()=>{m.useMachine(t);setLookup('');}}>Μηχάνημα {t.serialNumber} · {t.store}</button>)}
+          {storeChoices.filter(t=>searchKey(t.name).includes(searchKey(lookup))).slice(0,6).map(t=><button key={t.name} className="sr-button" onClick={()=>{m.useStore(t);setLookup('');}}>Κατάστημα {t.name}</button>)}</div>}
+          <small>Ή συμπλήρωσε τα στοιχεία χειροκίνητα.</small></div>
+          <div className="sr-grid">{input('customer',{required:true})}{input('address')}{input('contact')}{input('phone',{type:'tel'})}{input('product',{required:true})}{input('serial')}{input('registry')}{input('ticketId')}{input('coverage',{options:coverageOptions})}{input('problem',{type:'textarea',required:true,wide:true})}</div>
+        </Section>
+        <Section title="2. Επίσκεψη και εργασίες"><div className="sr-grid">{input('date',{type:'date',required:true})}{input('location',{options:locationOptions})}{input('technician',{required:true})}{input('start',{type:'time',required:true})}{input('end',{type:'time',required:true})}{input('work',{type:'textarea',required:true,wide:true})}</div></Section>
+        <Section title="3. Ανταλλακτικά και υπηρεσίες"><p className="sr-muted">Προαιρετικά. Η τιμή/έκπτωση δεν απαιτούνται όταν δεν υπάρχει χρέωση.</p>
+          {m.form.parts.map((p,i)=><div key={i} className="sr-part"><div className="sr-part-head"><strong>Γραμμή {i+1}</strong><button className="sr-button" onClick={()=>m.update('parts',m.form.parts.filter((_,n)=>n!==i))}>Αφαίρεση</button></div><div className="sr-grid">{[['code','Κωδικός'],['description','Περιγραφή'],['quantity','Ποσότητα'],['price','Τιμή (€)'],['discount','Έκπτωση (%)']].map(([key,label])=><label key={key} className="sr-field"><span>{label}</span><input value={p[key]??''} inputMode={['quantity','price','discount'].includes(key)?'decimal':'text'} onChange={e=>part(i,key,e.target.value)}/></label>)}</div></div>)}
+          <button className="sr-button" disabled={m.form.parts.length>=25} onClick={()=>m.update('parts',[...m.form.parts,emptyPart()])}>+ Προσθήκη γραμμής</button>
+        </Section>
+        <Section title="4. Παρατηρήσεις"><div className="sr-grid">{input('remarks',{wide:true,type:'textarea'})}{input('shipment',{wide:true})}</div></Section>
+        <button className="sr-primary" onClick={m.review}>Έλεγχος στοιχείων και υπογραφές →</button>
+      </>:<>
+        <div className="sr-review"><strong>Έλεγχος πριν την υπογραφή</strong><p>Επιβεβαίωσε ότι τα στοιχεία είναι σωστά. Αλλαγή στοιχείων ακυρώνει τις υπάρχουσες υπογραφές.</p><button className="sr-button" disabled={m.busy||m.locked} onClick={m.edit}>← Διόρθωση στοιχείων</button></div>
+        <Details data={m.form}/>
+        <Section title="5. Υπογραφές"><div className="sr-grid">
+          {input('signerTechnician',{required:true})}{input('signerCustomer',{required:true})}
+          <SignaturePad label="Υπογραφή για την εταιρεία" value={m.signatures.technician} onChange={v=>m.setSignature('technician',v)} disabled={m.busy||m.locked}/>
+          <SignaturePad label="Υπογραφή πελάτη" value={m.signatures.customer} onChange={v=>m.setSignature('customer',v)} disabled={m.busy||m.locked}/>
+        </div><label className="sr-confirm"><input type="checkbox" checked={m.confirmed} disabled={m.busy||m.locked} onChange={e=>m.setConfirmed(e.target.checked)}/> Επιβεβαιώνουμε το περιεχόμενο του δελτίου και τις υπογραφές.</label></Section>
+        <button className="sr-primary" disabled={m.busy||!m.confirmed||!m.signatures.technician.length||!m.signatures.customer.length} onClick={m.save}>{m.busy?'Αποθήκευση…':'Οριστική καταχώρηση δελτίου'}</button>
+      </>):<>
+        {m.selected?<><div className="sr-review"><strong>{m.selected.number} · {demo?'Δοκιμαστικό':'Υπογεγραμμένο'}</strong><div className="sr-actions"><button className="sr-button" onClick={m.clearSelected}>← Ιστορικό</button><button className="sr-primary" onClick={()=>{try{printReport(m.selected,demo);}catch(e){m.setError(e.message);}}}>Εκτύπωση / PDF</button></div></div><Details data={m.selected.details}/><Section title="Υπογεγραμμένο δελτίο"><div className="sr-grid">{['technician','customer'].map(k=><div key={k} className="sr-signature"><strong>{k==='technician'?m.selected.details.signerTechnician:m.selected.details.signerCustomer}</strong><svg className="sr-sign-pad" viewBox="0 0 600 200">{m.selected.signatures[k].map((s,i)=><polyline key={i} points={s.map(p=>p.join(',')).join(' ')} stroke="#182239" strokeWidth="3" fill="none" strokeLinecap="round" strokeLinejoin="round"/>)}</svg></div>)}</div></Section></>:
+        <><div className="sr-actions"><input className="sr-search" placeholder="Αναζήτηση πελάτη, δελτίου, serial ή ticket" aria-label="Αναζήτηση δελτίων" value={m.search} onChange={e=>m.setSearch(e.target.value)}/><button className="sr-button" onClick={m.reload}>↻ Ανανέωση</button></div>{m.busy?<p className="sr-card">Φόρτωση…</p>:filtered.length===0?<div className="sr-card sr-muted">Δεν υπάρχουν δελτία που να ταιριάζουν.</div>:filtered.map(r=><button className="sr-history-row" key={r.id} onClick={()=>m.open(r.id)}><div><strong>{r.customer}</strong><small>{r.number} · {r.date}{r.serial?' · '+r.serial:''}</small><small>{r.technician}{r.ticketId?' · '+r.ticketId:''}</small></div><span>Υπογεγραμμένο →</span></button>)}</>}
+      </>}
+    </>}
+    <style jsx global>{`
+      .sr-shell{max-width:980px;margin:0 auto;padding:10px 0 32px;min-width:0;color:var(--t1);font:inherit}
+      .sr-header{display:flex;justify-content:space-between;margin-bottom:16px}.sr-kicker{font-size:10px;letter-spacing:.13em;color:var(--acc);font-weight:800}.sr-header h2{font-size:24px;margin:4px 0}.sr-header p,.sr-muted,.sr-shell small{color:var(--t3);font-size:12px;line-height:1.55}.sr-notice,.sr-error,.sr-review{padding:14px;border:1px solid var(--border2);border-radius:12px;background:var(--glass);margin:12px 0;font-size:13px;line-height:1.6}.sr-notice{border-color:var(--og);color:var(--orange)}.sr-error{border-color:var(--rg);color:var(--red)}.sr-review p{color:var(--t3);margin-bottom:10px}.sr-tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:5px;border:1px solid var(--border);background:var(--bg2);border-radius:12px;margin:14px 0}.sr-tabs button,.sr-button,.sr-primary{font:inherit;font-size:13px;font-weight:650;cursor:pointer;border:1px solid var(--border2);border-radius:9px;color:var(--t1);background:var(--glass);padding:10px 13px}.sr-tabs button{border-color:transparent}.sr-tabs button[aria-pressed=true]{background:var(--glow2);color:var(--acc);border-color:var(--border2)}.sr-tabs span{margin-left:7px;color:var(--t3)}.sr-button:hover{border-color:var(--acc)}.sr-primary{display:inline-block;background:var(--acc2);color:white;border-color:transparent;padding:12px 16px}.sr-primary:disabled,.sr-button:disabled,.sr-tabs button:disabled{opacity:.5;cursor:default}
+      .sr-card{background:var(--glass);border:1px solid var(--border);border-radius:13px;padding:16px;margin:0 0 12px;min-width:0}.sr-card h3{font-size:15px;margin-bottom:14px;color:var(--t1)}.sr-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}.sr-wide{grid-column:1/-1}.sr-field{display:flex;flex-direction:column;gap:6px;min-width:0}.sr-field span,.sr-details dt{color:var(--t3);font-size:12px;font-weight:600}.sr-field input,.sr-field textarea,.sr-field select,.sr-search{box-sizing:border-box;min-width:0;width:100%;padding:11px 12px;border:1px solid var(--border2);border-radius:9px;background:var(--bg3);color:var(--t1);font:inherit;font-size:14px;outline:none}.sr-field input:focus,.sr-field textarea:focus,.sr-search:focus{border-color:var(--acc)}.sr-field textarea{resize:vertical}.sr-lookup{padding:0 0 14px;margin-bottom:14px;border-bottom:1px solid var(--border)}.sr-matches{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.sr-matches button{text-align:left;overflow-wrap:anywhere;max-width:100%}.sr-part{border:1px solid var(--border);border-radius:10px;padding:12px;margin:12px 0}.sr-part-head,.sr-signature-head,.sr-actions{display:flex;align-items:center;gap:8px;justify-content:space-between;margin-bottom:9px}.sr-actions .sr-search{flex:1}.sr-details dd{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;margin-top:3px}.sr-part-summary{display:flex;flex-direction:column;font-size:13px;gap:4px;padding:8px;border-bottom:1px solid var(--border)}.sr-part-summary span{color:var(--t3)}
+      .sr-signature{min-width:0}.sr-sign-pad{width:100%;display:block;aspect-ratio:3/1;background:#fff;border:1px solid #adb4c1;border-radius:9px;touch-action:none;user-select:none;cursor:crosshair}.sr-confirm{display:flex;align-items:flex-start;gap:8px;margin-top:16px;font-size:13px;line-height:1.5}.sr-confirm input{margin-top:3px;accent-color:var(--acc2)}.sr-history-row{width:100%;text-align:left;background:var(--glass);border:1px solid var(--border);border-radius:12px;color:var(--t1);padding:14px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;cursor:pointer;font:inherit}.sr-history-row div{display:flex;flex-direction:column;gap:4px;min-width:0;overflow-wrap:anywhere}.sr-history-row span{color:var(--green);font-size:11px;flex-shrink:0}.sr-history-row:hover{border-color:var(--acc)}
+      @media(max-width:600px){.sr-shell{padding:4px 0 24px}.sr-header h2{font-size:21px}.sr-card{padding:13px}.sr-grid{grid-template-columns:1fr}.sr-primary{width:100%}.sr-actions{flex-wrap:wrap}.sr-actions .sr-search{flex-basis:100%}.sr-history-row{align-items:flex-start}.sr-field input,.sr-field select,.sr-field textarea,.sr-search{font-size:16px}}
+    `}</style>
+  </div>;
+}
