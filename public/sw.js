@@ -1,56 +1,34 @@
-// public/sw.js
-// Service Worker — αυτόματο update κάθε φορά που ανοίγει το app
-
-const CACHE_NAME = 'trackmate-v1';
-
-// Κατά την εγκατάσταση — cache τα βασικά αρχεία
-self.addEventListener('install', (event) => {
-  // Άμεση ενεργοποίηση χωρίς αναμονή
-  self.skipWaiting();
-});
-
-// Κατά την ενεργοποίηση — σβήσε παλιά caches
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((cacheNames) => {
-      return Promise.all(
-        cacheNames
-          .filter((name) => name !== CACHE_NAME)
-          .map((name) => caches.delete(name))
-      );
-    }).then(() => {
-      // Πάρε αμέσως τον έλεγχο όλων των tabs
-      return self.clients.claim();
-    })
-  );
-});
-
-// Για κάθε request — network first, cache fallback
-// Έτσι βλέπεις πάντα την τελευταία έκδοση αν έχεις σύνδεση
-self.addEventListener('fetch', (event) => {
-  // Μόνο GET requests
-  if (event.request.method !== 'GET') return;
-
-  // API calls — πάντα από network, ποτέ από cache
-  if (event.request.url.includes('/api/')) {
-    event.respondWith(fetch(event.request));
-    return;
+// Only public, immutable framework assets/icons can be cached. Never cache
+// authenticated page HTML, reports, ticket data, API responses, or external traffic.
+const CACHE_NAME='trackmate-static-v2';
+const PUBLIC_ICONS=new Set(['/icon-192-v2.png','/favicon-v2.png']);
+self.addEventListener('install',event=>event.waitUntil(self.skipWaiting()));
+self.addEventListener('activate',event=>event.waitUntil((async()=>{
+  const names=await caches.keys();
+  // Purge all old TrackMate caches (including the old page-cache), but no other apps'.
+  await Promise.all(names.filter(name=>name.startsWith('trackmate-')&&name!==CACHE_NAME).map(name=>caches.delete(name)));
+  await self.clients.claim();
+})()));
+self.addEventListener('fetch',event=>{
+  const request=event.request;
+  if(request.method!=='GET')return;
+  const url=new URL(request.url);
+  if(url.origin!==self.location.origin)return; // never intercept or fetch third-party resources
+  const asset=request.mode!=='navigate'&&(url.pathname.startsWith('/_next/static/')||PUBLIC_ICONS.has(url.pathname));
+  if(!asset){
+    // Network only; the user's still-open tab can keep its draft separately.
+    event.respondWith(fetch(request,{cache:'no-store'}));return;
   }
-
-  // Υπόλοιπα (pages, assets) — network first
-  event.respondWith(
-    fetch(event.request)
-      .then((response) => {
-        // Αποθήκευσε στο cache
-        const responseClone = response.clone();
-        caches.open(CACHE_NAME).then((cache) => {
-          cache.put(event.request, responseClone);
-        });
-        return response;
-      })
-      .catch(() => {
-        // Αν δεν υπάρχει δίκτυο, χρησιμοποίησε cache
-        return caches.match(event.request);
-      })
-  );
+  event.respondWith((async()=>{
+    let cache;
+    try{cache=await caches.open(CACHE_NAME);}catch{}
+    try{
+      // Public static assets do not need credentials.
+      const response=await fetch(request,{credentials:'omit'});
+      if(cache&&response.ok&&!response.redirected&&response.type==='basic'&&!/\b(?:private|no-store)\b/i.test(response.headers.get('cache-control')||'')){
+        try{await cache.put(request,response.clone());}catch{}
+      }
+      return response;
+    }catch(error){const cached=cache?await cache.match(request):null;if(cached)return cached;throw error;}
+  })());
 });
