@@ -5,6 +5,7 @@
 
 import { getTickets, updateTicketFields, deleteTicket } from '../../lib/sheets';
 import { getUserFromRequest } from '../../lib/auth';
+import { parseTicketPlanPatch } from '../../lib/ticketPlanning.mjs';
 import { TICKET_STATUSES, REQUIRED_KEYS } from '../../lib/emailTickets';
 
 export default async function handler(req, res) {
@@ -45,6 +46,15 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: 'Μη έγκυρη κατάσταση' });
     }
 
+    // The automatic transition after saving a repair may only change an
+    // otherwise unchanged new ticket. General edits remain unchanged.
+    if (fields.expectedStatus !== undefined && (
+      fields.expectedStatus !== 'Νέο' || fields.status !== 'Σε εξέλιξη' || Object.keys(fields).some(key => !['status', 'expectedStatus'].includes(key))
+    )) return res.status(400).json({ error: 'Μη έγκυρη αυτόματη αλλαγή κατάστασης.' });
+
+    try { Object.assign(fields, parseTicketPlanPatch(fields)); }
+    catch (err) { return res.status(400).json({ error: err.message }); }
+
     // Email πελάτη: κενό ή έγκυρη διεύθυνση
     if (typeof fields.from === 'string') {
       fields.from = fields.from.trim().toLowerCase();
@@ -65,6 +75,7 @@ export default async function handler(req, res) {
       if (!updated) return res.status(404).json({ error: 'Το ticket δεν βρέθηκε' });
       return res.status(200).json({ ticket: updated });
     } catch (err) {
+      if (err?.status === 409) return res.status(409).json({ error: err.message });
       console.error('updateTicket error:', err);
       return res.status(500).json({ error: 'Σφάλμα ενημέρωσης ticket' });
     }
