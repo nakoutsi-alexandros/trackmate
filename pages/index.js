@@ -1,7 +1,8 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import Head from 'next/head';
+import { demoFetch as fetch, resetDemoFixtures } from '../lib/redesignDemoClient';
 import { useRouter } from 'next/router';
-import OutlookLivePanel, { useOutlookLive, useOutlookBadge } from '../components/OutlookLivePanel';
+import OutlookLivePanel, { useOutlookLive, useOutlookBadge, OutlookTechnicalSettings } from '../components/OutlookLivePanel';
 import ServiceReportsPanel, { useServiceReports, REPORTS_VISIBLE } from '../components/ServiceReportsPanel';
 
 
@@ -85,19 +86,10 @@ const STORE_CHAINS = [
 // Width of the swipe-reveal action tray in px (module-level so it's never recreated)
 const SWIPE_W = 200;
 
-const TAB_IDS = ['home', 'scan', 'inventory', 'warehouse', 'history', 'tickets', 'outlook', 'settings', ...(REPORTS_VISIBLE ? ['service-reports'] : [])];
-const INVENTORY_CACHE_KEY = 'trackmate_inventory_cache_v1';
+const TAB_IDS = ['home', 'scan', 'inventory', 'warehouse', 'history', 'tickets', 'outlook', 'customers', 'settings', ...(REPORTS_VISIBLE ? ['service-reports'] : [])];
+const INVENTORY_CACHE_KEY = process.env.NEXT_PUBLIC_TRACKMATE_REDESIGN_DEMO === 'true' ? 'trackmate_redesign_inventory_demo_v1' : 'trackmate_inventory_cache_v1';
+const MACHINE_TABS = ['scan','warehouse','inventory','history'];
 const MACHINE_CATEGORIES = ['CashDro', "McDonald's"];
-
-const readInventoryCache = () => {
-  if (typeof window === 'undefined') return [];
-  try {
-    const cached = JSON.parse(localStorage.getItem(INVENTORY_CACHE_KEY) || '[]');
-    return Array.isArray(cached) ? cached : [];
-  } catch {
-    return [];
-  }
-};
 
 // ══════════════════════════════════════════════
 // ΓΡΑΦΗΜΑΤΑ ΑΡΧΙΚΗΣ (χωρίς βιβλιοθήκη — HTML/CSS)
@@ -268,11 +260,15 @@ export default function Home() {
     });
   };
   const [tab, setTab] = useState('home');
+  const [globalSearch,setGlobalSearch]=useState('');
+  const [linkedRepair,setLinkedRepair]=useState(null);
+  const [ticketOwnerFilter,setTicketOwnerFilter]=useState('all');
+  const [ticketPriorityFilter,setTicketPriorityFilter]=useState('all');
   const outlookAllowed = process.env.NEXT_PUBLIC_OUTLOOK_LIVE_ENABLED === 'true'
     ? (currentUser ? currentUser.role === 'admin' : null) : false;
-  const outlook = useOutlookLive(tab === 'outlook' && outlookAllowed === true);
-  const outlookWaiting = useOutlookBadge(tab === 'tickets' && outlookAllowed === true);
-  const serviceReports = useServiceReports(tab === 'service-reports' && REPORTS_VISIBLE, currentUser);
+  const outlook = useOutlookLive(['outlook','settings'].includes(tab) && outlookAllowed === true);
+  const outlookWaiting = useOutlookBadge(['tickets','home'].includes(tab) && outlookAllowed === true);
+  const serviceReports = useServiceReports(REPORTS_VISIBLE && !!currentUser, currentUser);
   const [step, setStep] = useState(1);
   const [imagePreview, setImagePreview] = useState(null);
   const [imageBase64, setImageBase64] = useState(null);
@@ -321,8 +317,8 @@ export default function Home() {
   const [deleteConfirmItem, setDeleteConfirmItem] = useState(null);
 
   const [submitting, setSubmitting] = useState(false);
-  const [inventory, setInventory] = useState(() => readInventoryCache());
-  const [inventorySnapshotReady, setInventorySnapshotReady] = useState(() => readInventoryCache().length > 0);
+  const [inventory, setInventory] = useState([]);
+  const [inventorySnapshotReady, setInventorySnapshotReady] = useState(false);
   const [loadingInv, setLoadingInv] = useState(false);
   const [inventoryError, setInventoryError] = useState('');
   const [history, setHistory] = useState(null);
@@ -654,7 +650,7 @@ export default function Home() {
       .then(data => { if (data) setCurrentUser(data.user); })
       .catch(() => {});
 
-    if (!['outlook','service-reports'].includes(new URLSearchParams(window.location.search).get('tab'))) loadMainInitial();
+    loadMainInitial(); loadTickets();
 
     // Καταχώρηση Service Worker για αυτόματο update
     if ('serviceWorker' in navigator) {
@@ -665,8 +661,9 @@ export default function Home() {
   }, []);
 
   const handleLogout = async () => {
-    await fetch('/api/auth/logout', { method: 'POST' });
-    router.replace('/login');
+    serviceReports.clearDraft?.();
+    try { localStorage.removeItem(INVENTORY_CACHE_KEY); } catch {}
+    try {const response=await fetch('/api/auth/logout',{method:'POST'});if(!response.ok)throw new Error();window.location.replace('/login');} catch {alert('Δεν επιβεβαιώθηκε η αποσύνδεση. Δοκίμασε ξανά.');}
   };
 
   const handleImage = useCallback((file) => {
@@ -967,6 +964,13 @@ ${table}
       });
       if (!res.ok) throw new Error();
       setStep(3);
+      if (linkedRepair && normalizeAction(action) === 'Εισαγωγή για επισκευή' && cleanSerial(serialNumber) === cleanSerial(linkedRepair.serialNumber)) {
+        const linked=linkedRepair; setLinkedRepair(null);
+        if (linked.status === 'Νέο') {
+          const ok=await updateTicket(linked.ticketId,{status:'Σε εξέλιξη',expectedStatus:'Νέο'});
+          if (!ok) alert('Η επισκευή αποθηκεύτηκε. Η αλλαγή κατάστασης ticket δεν επιβεβαιώθηκε· έλεγξέ το από τα Tickets, χωρίς να καταχωρήσεις ξανά την επισκευή.');
+        }
+      }
     } catch (e) {
       alert('Σφάλμα καταγραφής. Δοκίμασε ξανά.');
     } finally {
@@ -975,6 +979,7 @@ ${table}
   };
 
   const handleReset = () => {
+    setLinkedRepair(null);
     setStep(1); setImagePreview(null); setImageBase64(null);
     setSerialNumber(''); setModel(''); setScanError(null);
     setItemSearch(''); setShowItemPicker(false); setManualItemEntry(false);
@@ -1455,7 +1460,7 @@ ${table}
         setInventorySnapshotReady(true);
         setInventoryError('');
         setLoadingInv(false);
-        try { localStorage.setItem(INVENTORY_CACHE_KEY, JSON.stringify(data.inventory)); } catch (e) {}
+        try { localStorage.removeItem(INVENTORY_CACHE_KEY); } catch (e) {}
       }
       return true;
     } catch (e) {
@@ -1520,10 +1525,13 @@ ${table}
     { key: 'courier',      label: 'Μεταφορική' },
     { key: 'problem',      label: 'Περιγραφή προβλήματος', multiline: true },
     { key: 'storeRemarks', label: 'Παρατηρήσεις καταστήματος', multiline: true },
+    { key: 'assignee', label: 'Υπεύθυνος τεχνικός' },
+    { key: 'priority', label: 'Προτεραιότητα', options:['Χαμηλή','Κανονική','Υψηλή','Επείγουσα'] },
+    { key: 'nextAction', label: 'Επόμενη ενέργεια', multiline: true },
   ];
 
   const startEditTicket = (t) => {
-    setTicketDraft(Object.fromEntries(TICKET_EDIT_FIELDS.map(f => [f.key, t[f.key] || ''])));
+    setTicketDraft(Object.fromEntries(TICKET_EDIT_FIELDS.map(f => [f.key, t[f.key] || (f.key==='priority'?'Κανονική':'')])));
     setEditingTicketId(t.ticketId);
   };
 
@@ -1565,6 +1573,7 @@ ${table}
   const ticketToMovement = (t) => {
     const source = findExistingSerial(t.serialNumber);
     handleReset();
+    setLinkedRepair({ticketId:t.ticketId,status:t.status,serialNumber:t.serialNumber});
     setSerialNumber(t.serialNumber || '');
     setModel(t.model || '');
     setMachineCategory(getMachineCategory(source));
@@ -1574,7 +1583,7 @@ ${table}
     selectActionById('repair-in');
     setStep(2);
     handleTabClick('scan');
-    if (t.status === 'Νέο') updateTicket(t.ticketId, { status: 'Σε εξέλιξη' });
+
   };
 
   const loadInventory = async () => {
@@ -1596,7 +1605,7 @@ ${table}
         if (!Array.isArray(data.inventory)) { lastError = new Error('Η αποθήκη δεν επέστρεψε σωστά δεδομένα.'); continue; }
         setInventory(data.inventory);
         setInventorySnapshotReady(true);
-        localStorage.setItem(INVENTORY_CACHE_KEY, JSON.stringify(data.inventory));
+        localStorage.removeItem(INVENTORY_CACHE_KEY);
         setInventoryError('');
         lastError = null;
         break;
@@ -1926,7 +1935,7 @@ ${table}
     return `πριν ${d} ${d === 1 ? 'μέρα' : 'μέρες'}`;
   };
   const openTicketsFiltered = (filter, ticketId) => {
-    setTicketFilter(filter);
+    setTicketFilter(filter);setTicketOwnerFilter('all');setTicketPriorityFilter('all');setTicketSearch('');
     handleTabClick('tickets');
     if (ticketId) setOpenTicketId(ticketId);
   };
@@ -2138,14 +2147,17 @@ ${table}
 
   const handleTabClick = (t) => {
     setOpenActionMenu(null);
+    setGlobalSearch('');
+    if(t!=='scan') setLinkedRepair(null);
     setTab(t);
     if (t === 'home' || t === 'inventory' || t === 'warehouse') {
       loadInventory();
       loadParts();
       loadLogLinks();
     }
-    if (t === 'settings') { loadStores(); loadTrash(); }
-    if (t === 'tickets' || (t === 'service-reports' && serviceReports.mode === 'stored')) loadTickets();
+    if (t === 'customers') loadStores();
+    if (t === 'settings') { loadTrash(); }
+    if (['tickets','history','customers','warehouse','inventory','service-reports'].includes(t)) loadTickets();
     if (t === 'home') { loadAllMovements(); loadTickets(); }
     router.push(
       { pathname: router.pathname, query: t === 'home' ? {} : { tab: t } },
@@ -2163,6 +2175,7 @@ ${table}
   const openHistoryForSerial = (serial) => {
     setOpenActionMenu(null);
     setTab('history');
+    setLinkedRepair(null); setGlobalSearch(''); loadTickets();
     loadHistory(serial);
     router.push(
       { pathname: router.pathname, query: { tab: 'history', serial } },
@@ -2299,17 +2312,19 @@ ${table}
     const querySerial = Array.isArray(router.query.serial) ? router.query.serial[0] : router.query.serial;
     const nextTab = TAB_IDS.includes(queryTab) ? queryTab : 'home';
 
-    if (nextTab !== tab) setTab(nextTab);
+    if (nextTab !== tab) { if(nextTab!=='scan')setLinkedRepair(null); setTab(nextTab); }
     if (!['outlook','service-reports'].includes(nextTab)) loadMainInitial();
     if (nextTab === 'home' || nextTab === 'inventory' || nextTab === 'warehouse') {
       loadInventory();
       loadParts();
       loadLogLinks();
     }
+    if (nextTab === 'history') loadTickets();
     if (nextTab === 'history' && querySerial && querySerial !== historySerial) {
       loadHistory(querySerial);
     }
-    if (nextTab === 'settings') { loadStores(); loadTrash(); }
+    if (nextTab === 'customers') loadStores();
+    if (nextTab === 'settings') loadTrash();
     if (nextTab === 'home') { loadAllMovements(); loadTickets(); }
 
     if (nextTab === 'tickets') {
@@ -2391,6 +2406,7 @@ ${table}
       .filter(Boolean);
 
     const useAsMovement = (actionId) => {
+      setLinkedRepair(null);
       setSerialNumber(serial || '');
       setModel(item.model || '');
       selectActionById(actionId);
@@ -2461,6 +2477,12 @@ ${table}
             </a>
           </div>
         )}
+        {options.compact !== true && <div className="machine-card-section redesign-related">
+          <span className="machine-card-label">Σχετικά tickets και δελτία</span>
+          {tickets.filter(t=>serial&&cleanSerial(t.serialNumber)===cleanSerial(serial)).map(t=><button type="button" className="tk-btn" key={t.ticketId} onClick={()=>{setTicketSearch('');setTicketOwnerFilter('all');setTicketPriorityFilter('all');openTicketsFiltered('all',t.ticketId);}}>{t.ticketId} · {t.status}</button>)}
+          {!isViewer && (serviceReports.reports||[]).filter(r=>cleanSerial(r.serial)===cleanSerial(serial)).map(r=><button type="button" className="tk-btn" key={r.id} onClick={()=>{if(serviceReports.openReport(r.id))handleTabClick('service-reports');}}>{r.number}</button>)}
+          {!tickets.some(t=>serial&&cleanSerial(t.serialNumber)===cleanSerial(serial)) && !(serviceReports.reports||[]).some(r=>cleanSerial(r.serial)===cleanSerial(serial)) && <small className="tk-subtitle">Δεν βρέθηκαν συνδεδεμένα αιτήματα ή δελτία.</small>}
+        </div>}
         <div className="machine-card-actions">
           {!isViewer && suggested.map(cat => (
             <button key={cat.id} className="btn-quick-action" onClick={()=>useAsMovement(cat.id)}>{cat.label}</button>
@@ -2568,9 +2590,31 @@ ${table}
     );
   };
 
+  const machineNav = () => (
+    <div className="redesign-machine-nav" role="group" aria-label="Μηχανήματα">
+      {[['warehouse','Αποθήκη'],['inventory','Κινήσεις'],['history','Ιστορικό']].map(([id,label])=><button type="button" key={id} className={'tk-btn '+(tab===id?'primary':'')} aria-pressed={tab===id} onClick={()=>handleTabClick(id)}>{label}</button>)}
+      {!isViewer && <button type="button" className={'tk-btn '+(tab==='scan'?'primary':'')} aria-pressed={tab==='scan'} onClick={()=>{if(tab!=='scan') handleReset();handleTabClick('scan');}}>+ Νέα καταχώρηση</button>}
+    </div>
+  );
+  const globalSearchBox = () => {
+    const q=normalizeSearch(globalSearch);
+    const match=(...v)=>q.length>1&&normalizeSearch(v.join(' ')).includes(q);
+    const findings=[
+      ...inventory.filter(i=>match(i.serialNumber,i.model,i.store)).slice(0,5).map(i=>({key:'m'+i.serialNumber,type:'Μηχάνημα',label:i.serialNumber+' · '+(i.model||''),go:()=>openHistoryForSerial(i.serialNumber)})),
+      ...tickets.filter(t=>match(t.ticketId,t.serialNumber,t.store,t.problem)).slice(0,5).map(t=>({key:'t'+t.ticketId,type:'Ticket',label:t.ticketId+' · '+(t.store||''),go:()=>{setTicketSearch('');setTicketOwnerFilter('all');setTicketPriorityFilter('all');openTicketsFiltered('all',t.ticketId);}})),
+      ...storeRows.filter(t=>match(t.name,t.address)).slice(0,5).map(t=>({key:'s'+t.name,type:'Πελάτης',label:t.name,go:()=>{setSettingsStoreSearch(t.name);openStoreDetails(t);handleTabClick('customers');}})),
+      ...(!isViewer?(serviceReports.reports||[]):[]).filter(r=>match(r.number,r.customer,r.serial,r.ticketId)).slice(0,5).map(r=>({key:'r'+r.id,type:'Δελτίο',label:r.number+' · '+r.customer,go:()=>{if(serviceReports.openReport(r.id))handleTabClick('service-reports');}})),
+    ];
+    return <div className="redesign-search"><input type="search" className="text-input" value={globalSearch} onChange={e=>setGlobalSearch(e.target.value)} onKeyDown={e=>{if(e.key==='Escape')setGlobalSearch('');}} placeholder="Αναζήτηση serial, ticket, πελάτη, δελτίου…" aria-label="Γενική αναζήτηση"/>
+      {q.length>1&&<div className="redesign-search-results" role="region" aria-label="Αποτελέσματα αναζήτησης">{findings.length?findings.map(r=><button type="button" key={r.key} onClick={()=>{setGlobalSearch('');r.go();}}><small>{r.type}</small><strong>{r.label}</strong></button>):<span>Δεν βρέθηκαν αποτελέσματα.</span>}</div>}
+    </div>;
+  };
+
   // Shared content για κάθε tab
   const tabContent = (
     <>
+      {process.env.NEXT_PUBLIC_TRACKMATE_REDESIGN_DEMO === 'true' && <div className="redesign-demo-banner" role="status">ΔΟΚΙΜΑΣΤΙΚΟ ΠΕΡΙΒΑΛΛΟΝ · Μόνο συνθετικά δεδομένα — όχι για πραγματικούς πελάτες</div>}
+      {MACHINE_TABS.includes(tab) && machineNav()}
       {inventoryError && ['home','inventory','warehouse'].includes(tab) && (
         <div className="error-banner">⚠️ {inventoryError} {inventorySnapshotReady ? 'Τα τελευταία διαθέσιμα δεδομένα έμειναν στην οθόνη.' : 'Δεν εμφανίζονται προσωρινά μηδενικά μέχρι να φορτώσει η αποθήκη.'}</div>
       )}
@@ -2581,7 +2625,7 @@ ${table}
       {tab === 'service-reports' && REPORTS_VISIBLE && <ServiceReportsPanel model={serviceReports} tickets={tickets} inventory={inventory} stores={storeDetailsList.length ? storeDetailsList : storesList.map(name=>({name}))} />}
       {tab === 'outlook' && (
         <OutlookLivePanel model={outlook} authorized={outlookAllowed}
-          onBack={()=>handleTabClick('tickets')} callbackError={router.query.error} />
+          onBack={()=>handleTabClick('tickets')} onSettings={()=>handleTabClick('settings')} callbackError={router.query.error} />
       )}
 
       {tab === 'home' && (
@@ -2606,6 +2650,52 @@ ${table}
               </button>
             </div>
           </div>
+
+            <section className={`dashboard-panel attention-panel${(homeAttentionCount + missingTicketsCount + newTicketsCount + outlookWaiting) > 0 ? ' attention-panel--active' : ''}`}>
+              <div className="dashboard-panel-head">
+                <div>
+                  <div className="panel-title">Θέλουν προσοχή {inventorySnapshotReady && (homeAttentionCount + missingTicketsCount + newTicketsCount + outlookWaiting) > 0 && <span className="attention-badge">{homeAttentionCount + missingTicketsCount + newTicketsCount + outlookWaiting}</span>}</div>
+                  <div className="panel-sub">Σημεία που αξίζει να δεις πρώτα</div>
+                </div>
+              </div>
+              <button className={`attention-row attention-row--tickets${freshTickets.length ? ' is-fresh' : ''}`}
+                onClick={()=>openTicketsFiltered('Νέο', newTickets[0]?.ticketId)}>
+                <span className="attention-row-main">
+                  <span>Νέα tickets {freshTickets.length > 0 && <em className="fresh-chip">ΝΕΟ</em>}</span>
+                  {newTickets[0] && (
+                    <small className="attention-row-sub">{newTickets[0].store || newTickets[0].from || newTickets[0].ticketId} · {ticketAgo(newTickets[0].createdAt)}{newTickets.length > 1 ? ` · +${newTickets.length - 1} ακόμα` : ''}</small>
+                  )}
+                </span>
+                <strong style={newTicketsCount > 0 ? {color:'var(--orange)'} : {}}>{newTicketsCount}</strong>
+              </button>
+              <button className={`attention-row attention-row--tickets${freshMissingTickets.length ? ' is-fresh' : ''}`}
+                onClick={()=>openTicketsFiltered('Ελλιπές', missingTickets[0]?.ticketId)}>
+                <span className="attention-row-main">
+                  <span>Ελλιπή tickets από καταστήματα {freshMissingTickets.length > 0 && <em className="fresh-chip">ΝΕΟ</em>}</span>
+                  {missingTickets[0] && (
+                    <small className="attention-row-sub">{missingTickets[0].store || missingTickets[0].from || missingTickets[0].ticketId} · {ticketAgo(missingTickets[0].createdAt)}{missingTickets.length > 1 ? ` · +${missingTickets.length - 1} ακόμα` : ''}</small>
+                  )}
+                </span>
+                <strong style={missingTicketsCount > 0 ? {color:'var(--orange)'} : {}}>{missingTicketsCount}</strong>
+              </button>
+              {outlookAllowed && <button className="attention-row" onClick={()=>handleTabClick('outlook')}><span>Εκκρεμή email Outlook</span><strong style={outlookWaiting>0?{color:'var(--orange)'}:{}}>{outlookWaiting}</strong></button>}
+              <button className="attention-row" onClick={()=>openWarehouseFilter('repair')}>
+                <span>Σε επισκευή πάνω από 7 ημέρες</span>
+                <strong style={inventorySnapshotReady && homeAttentionRepairItems.length > 0 ? {color:'var(--orange)'} : {}}>{countOrDash(homeAttentionRepairItems.length)}</strong>
+              </button>
+              <button className="attention-row" onClick={()=>openWarehouseFilter('all')}>
+                <span>Μηχανήματα χωρίς σημείωση</span>
+                <strong style={inventorySnapshotReady && homeMissingNoteItems.length > 0 ? {color:'var(--orange)'} : {}}>{countOrDash(homeMissingNoteItems.length)}</strong>
+              </button>
+              <button className="attention-row" onClick={()=>handleTabClick('customers')}>
+                <span>Καταστήματα με ελλιπή στοιχεία</span>
+                <strong style={inventorySnapshotReady && homeIncompleteStoreRows.length > 0 ? {color:'var(--orange)'} : {}}>{countOrDash(homeIncompleteStoreRows.length)}</strong>
+              </button>
+              <button className="attention-row" onClick={()=>handleTabClick('customers')}>
+                <span>Συμβόλαια που λήγουν (≤60 ημέρες)</span>
+                <strong style={inventorySnapshotReady && homeExpiringContracts.length > 0 ? {color:'var(--orange)'} : {}}>{countOrDash(homeExpiringContracts.length)}</strong>
+              </button>
+            </section>
 
           <div className="warehouse-category-tabs dashboard-category-tabs">
             <button className={`warehouse-category-tab ${homeCategoryFilter === 'all' ? 'active' : ''}`} onClick={()=>setHomeCategoryFilter('all')}>Όλα</button>
@@ -2639,6 +2729,7 @@ ${table}
             </button>
           </div>
 
+          <details className="redesign-analytics"><summary>Στατιστικά και ανάλυση μηχανημάτων</summary>
           <section className="dashboard-panel fleet-panel">
             <div className="dashboard-panel-head">
               <div>
@@ -2662,50 +2753,7 @@ ${table}
               <WeeklyChart weeks={chartWeeks} />
             </section>
 
-            <section className={`dashboard-panel attention-panel${(homeAttentionCount + missingTicketsCount + newTicketsCount) > 0 ? ' attention-panel--active' : ''}`}>
-              <div className="dashboard-panel-head">
-                <div>
-                  <div className="panel-title">Θέλουν προσοχή {inventorySnapshotReady && (homeAttentionCount + missingTicketsCount + newTicketsCount) > 0 && <span className="attention-badge">{homeAttentionCount + missingTicketsCount + newTicketsCount}</span>}</div>
-                  <div className="panel-sub">Σημεία που αξίζει να δεις πρώτα</div>
-                </div>
-              </div>
-              <button className={`attention-row attention-row--tickets${freshTickets.length ? ' is-fresh' : ''}`}
-                onClick={()=>openTicketsFiltered('Νέο', newTickets[0]?.ticketId)}>
-                <span className="attention-row-main">
-                  <span>Νέα tickets {freshTickets.length > 0 && <em className="fresh-chip">ΝΕΟ</em>}</span>
-                  {newTickets[0] && (
-                    <small className="attention-row-sub">{newTickets[0].store || newTickets[0].from || newTickets[0].ticketId} · {ticketAgo(newTickets[0].createdAt)}{newTickets.length > 1 ? ` · +${newTickets.length - 1} ακόμα` : ''}</small>
-                  )}
-                </span>
-                <strong style={newTicketsCount > 0 ? {color:'var(--orange)'} : {}}>{newTicketsCount}</strong>
-              </button>
-              <button className={`attention-row attention-row--tickets${freshMissingTickets.length ? ' is-fresh' : ''}`}
-                onClick={()=>openTicketsFiltered('Ελλιπές', missingTickets[0]?.ticketId)}>
-                <span className="attention-row-main">
-                  <span>Ελλιπή tickets από καταστήματα {freshMissingTickets.length > 0 && <em className="fresh-chip">ΝΕΟ</em>}</span>
-                  {missingTickets[0] && (
-                    <small className="attention-row-sub">{missingTickets[0].store || missingTickets[0].from || missingTickets[0].ticketId} · {ticketAgo(missingTickets[0].createdAt)}{missingTickets.length > 1 ? ` · +${missingTickets.length - 1} ακόμα` : ''}</small>
-                  )}
-                </span>
-                <strong style={missingTicketsCount > 0 ? {color:'var(--orange)'} : {}}>{missingTicketsCount}</strong>
-              </button>
-              <button className="attention-row" onClick={()=>openWarehouseFilter('repair')}>
-                <span>Σε επισκευή πάνω από 7 ημέρες</span>
-                <strong style={inventorySnapshotReady && homeAttentionRepairItems.length > 0 ? {color:'var(--orange)'} : {}}>{countOrDash(homeAttentionRepairItems.length)}</strong>
-              </button>
-              <button className="attention-row" onClick={()=>openWarehouseFilter('all')}>
-                <span>Μηχανήματα χωρίς σημείωση</span>
-                <strong style={inventorySnapshotReady && homeMissingNoteItems.length > 0 ? {color:'var(--orange)'} : {}}>{countOrDash(homeMissingNoteItems.length)}</strong>
-              </button>
-              <button className="attention-row" onClick={()=>handleTabClick('settings')}>
-                <span>Καταστήματα με ελλιπή στοιχεία</span>
-                <strong style={inventorySnapshotReady && homeIncompleteStoreRows.length > 0 ? {color:'var(--orange)'} : {}}>{countOrDash(homeIncompleteStoreRows.length)}</strong>
-              </button>
-              <button className="attention-row" onClick={()=>handleTabClick('settings')}>
-                <span>Συμβόλαια που λήγουν (≤60 ημέρες)</span>
-                <strong style={inventorySnapshotReady && homeExpiringContracts.length > 0 ? {color:'var(--orange)'} : {}}>{countOrDash(homeExpiringContracts.length)}</strong>
-              </button>
-            </section>
+
           </div>
 
           <div className="dashboard-grid even">
@@ -2732,6 +2780,7 @@ ${table}
             </section>
           </div>
 
+          </details>
           <section className="dashboard-panel">
             <div className="dashboard-panel-head">
               <div>
@@ -3140,11 +3189,8 @@ ${table}
               </button>
             ))}
           </div>
-          <div className="inv-stats">
-            <button className={`stat-card stat-card-btn ${warehouseFilter==='all'?'active':''}`} onClick={()=>setWarehouseFilter('all')}><div className="stat-label">Σύνολο αποθήκης</div><div className="stat-val">{countOrDash(warehouseItems.length)}</div><div className="stat-sub">μηχανήματα</div></button>
-            <button className={`stat-card stat-card-btn ${warehouseFilter==='new'?'active':''}`} onClick={()=>setWarehouseFilter('new')}><div className="stat-label">Καινούρια</div><div className="stat-val">{countOrDash(availableItems.length)}</div><div className="stat-sub">έτοιμα για αποστολή</div></button>
-            <button className={`stat-card stat-card-btn ${warehouseFilter==='repair'?'active':''}`} onClick={()=>setWarehouseFilter('repair')}><div className="stat-label">Σε επισκευή</div><div className="stat-val">{countOrDash(repairItems.length)}</div><div className="stat-sub">στην αποθήκη</div></button>
-            <button className={`stat-card stat-card-btn ${warehouseFilter==='shipped'?'active':''}`} onClick={()=>setWarehouseFilter('shipped')}><div className="stat-label">Αποσταλμένα</div><div className="stat-val">{countOrDash(shippedItems.length)}</div><div className="stat-sub">έχουν φύγει</div></button>
+          <div className="redesign-machine-nav" role="group" aria-label="Κατάσταση αποθήκης">
+            {[['all','Όλα',warehouseItems.length],['new','Διαθέσιμα',availableItems.length],['repair','Σε επισκευή',repairItems.length],['shipped','Απεσταλμένα',shippedItems.length]].map(([id,label,count])=><button type="button" className={'tk-btn '+(warehouseFilter===id?'primary':'')} aria-pressed={warehouseFilter===id} key={id} onClick={()=>setWarehouseFilter(id)}>{label} · {countOrDash(count)}</button>)}
           </div>
           <div className="wh-search">
             <input className="text-input" value={warehouseSearch} onChange={e=>setWarehouseSearch(e.target.value)}
@@ -3663,8 +3709,11 @@ ${table}
         const visible = tickets.filter(t => {
           if (ticketFilter === 'open' && t.status === 'Κλειστό') return false;
           if (ticketFilter !== 'open' && ticketFilter !== 'all' && t.status !== ticketFilter) return false;
+          if(ticketOwnerFilter==='unassigned'&&t.assignee)return false;
+          if(ticketOwnerFilter==='mine'&&normalizeSearch(t.assignee)!==normalizeSearch(currentUser?.fullName||currentUser?.username))return false;
+          if(ticketPriorityFilter!=='all'&&(t.priority||'Κανονική')!==ticketPriorityFilter)return false;
           if (!q) return true;
-          return normalizeSearch([t.ticketId, t.store, t.contactName, t.contactPhone, t.serialNumber, t.problem, t.from].join(' ')).includes(q);
+          return normalizeSearch([t.assignee,t.nextAction,t.ticketId, t.store, t.contactName, t.contactPhone, t.serialNumber, t.problem, t.from].join(' ')).includes(q);
         });
 
         const fmtFull = iso => { const d = new Date(iso); return isNaN(d) ? (iso || '—') : d.toLocaleString('el-GR', { day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit' }); };
@@ -3720,7 +3769,7 @@ ${table}
                     {TICKET_EDIT_FIELDS.map(f => (
                       <label key={f.key} className={`tk-edit-field ${f.multiline ? 'wide' : ''}`}>
                         <span className="tk-field-label">{f.label}{['store','address','postalCode','contactName','contactPhone','problem'].includes(f.key) ? ' *' : ''}</span>
-                        {f.multiline
+                        {f.options ? <select className="text-input" value={ticketDraft[f.key] || 'Κανονική'} onChange={e=>setTicketDraft(d=>({...d,[f.key]:e.target.value}))}>{f.options.map(x=><option key={x}>{x}</option>)}</select> : f.multiline
                           ? <textarea className="text-input" rows={3} value={ticketDraft[f.key] || ''} onChange={e=>setTicketDraft(d=>({...d,[f.key]:e.target.value}))} />
                           : <input className="text-input" value={ticketDraft[f.key] || ''} onChange={e=>setTicketDraft(d=>({...d,[f.key]:e.target.value}))} />}
                       </label>
@@ -3742,7 +3791,15 @@ ${table}
                     </div>
                   )}
 
+                  <div className="redesign-ticket-plan">
+                    <div><small>Υπεύθυνος τεχνικός</small><strong>{t.assignee||'Χωρίς ανάθεση'}</strong></div>
+                    <div><small>Προτεραιότητα</small><strong>{t.priority||'Κανονική'}</strong></div>
+                    <div><small>Επόμενη ενέργεια</small><strong>{t.nextAction||'Δεν έχει οριστεί'}</strong></div>
+                    {!isViewer && <button className="tk-btn small" disabled={busy} onClick={()=>updateTicket(t.ticketId,{assignee:currentUser?.fullName||currentUser?.username||''})}>Ανάλαβέ το</button>}
+                  </div>
                   <div className="tk-quick">
+                    {REPORTS_VISIBLE && !isViewer && <button className="tk-btn primary" onClick={()=>{if(serviceReports.startNewFromTicket(t))handleTabClick('service-reports');}}>+ Νέο δελτίο</button>}
+                    {t.serialNumber && <button className="tk-btn" onClick={()=>openHistoryForSerial(t.serialNumber)}>Καρτέλα μηχανήματος</button>}
                     <a className={`tk-btn ${t.contactPhone ? '' : 'disabled'}`} href={t.contactPhone ? telHref(t.contactPhone) : undefined}>📞 Κλήση</a>
                     <a className={`tk-btn ${t.from ? '' : 'disabled'}`} href={t.from ? `mailto:${t.from}?subject=${encodeURIComponent(`${t.ticketId} — ${t.subject || 'Αίτημα'}`)}` : undefined}>✉️ Email</a>
                     {!isViewer && <button className="tk-btn" onClick={()=>startEditTicket(t)}>✏️ Επεξεργασία</button>}
@@ -3903,7 +3960,7 @@ ${table}
             <div className="tk-header">
               <div>
                 <div className="tk-title">Tickets</div>
-                <div className="tk-subtitle">Αιτήματα από τις φόρμες των καταστημάτων</div>
+                <div className="tk-subtitle">Αιτήματα από φόρμες και Outlook</div>
               </div>
               <div className="tk-header-actions">
                 {outlookAllowed && <button type="button" className="tk-btn" onClick={()=>handleTabClick('outlook')}>✉️ Εισερχόμενα Outlook
@@ -3927,6 +3984,8 @@ ${table}
 
             <div className="tk-toolbar">
               <input className="text-input tk-search" placeholder="🔍 Αναζήτηση: αριθμός, κατάστημα, υπεύθυνος, σειριακός…" value={ticketSearch} onChange={e=>setTicketSearch(e.target.value)} />
+              <select aria-label="Ανάθεση ticket" className="text-input redesign-filter" value={ticketOwnerFilter} onChange={e=>setTicketOwnerFilter(e.target.value)}><option value="all">Όλοι οι τεχνικοί</option><option value="mine">Δικά μου</option><option value="unassigned">Χωρίς ανάθεση</option></select>
+              <select aria-label="Προτεραιότητα ticket" className="text-input redesign-filter" value={ticketPriorityFilter} onChange={e=>setTicketPriorityFilter(e.target.value)}><option value="all">Κάθε προτεραιότητα</option>{['Χαμηλή','Κανονική','Υψηλή','Επείγουσα'].map(x=><option key={x}>{x}</option>)}</select>
               <div className="tk-scope">
                 <button className={ticketFilter!=='all'?'active':''} onClick={()=>setTicketFilter('open')}>Ανοιχτά</button>
                 <button className={ticketFilter==='all'?'active':''} onClick={()=>setTicketFilter('all')}>Όλα</button>
@@ -3958,6 +4017,8 @@ ${table}
                         <div className="tk-item-store">{t.store || t.from || 'Χωρίς υποκατάστημα'}</div>
                         <div className="tk-item-problem">{t.problem || <em>Χωρίς περιγραφή</em>}</div>
                         <div className="tk-item-meta">
+                          {t.assignee && <span>Τεχνικός: {t.assignee}</span>}
+                          {t.priority && t.priority!=='Κανονική' && <span className="tk-chip-missing">{t.priority}</span>}
                           {t.contactName && <span>👤 {t.contactName}</span>}
                           {t.contactPhone && <span>📞 {t.contactPhone}</span>}
                           {t.serialNumber && <span className="mono">#{t.serialNumber}</span>}
@@ -3979,22 +4040,8 @@ ${table}
         );
       })()}
 
-      {tab === 'settings' && (
-        <div key="settings" className="fade-in">
-          <div className="card">
-            <div className="card-title">📥 Εξαγωγή δεδομένων</div>
-            <div className="card-sub">Κατέβασε τα δεδομένα σε Excel για να τα ανεβάσεις στο SharePoint</div>
-            <div style={{display:'flex',gap:'8px',flexWrap:'wrap',marginTop:'4px'}}>
-              <div style={{fontSize:'12px',color:'#6b7280',flex:1}}>
-                Περιλαμβάνει: <strong>Αποθήκη</strong> ({warehouseItems.length} μηχανήματα) και <strong>Κινήσεις</strong> ({inventory.length} εγγραφές) σε 2 sheets.
-              </div>
-            </div>
-            <button className="btn-export" onClick={handleExportExcel}>
-              📥 Κατέβασε Excel
-            </button>
-          </div>
-          {!isViewer && <div className="card">
-            <div className="card-title">Ρυθμίσεις</div>
+      {tab === 'customers' && <div className="fade-in">          {!isViewer && <div className="card">
+            <div className="card-title">Πελάτες και συμβόλαια</div>
             <div className="card-sub">Διαχείριση καταστημάτων</div>
             <div className="section-label">Προσθήκη νέου καταστήματος</div>
             <div className="field-group">
@@ -4019,7 +4066,7 @@ ${table}
             <button className="btn-primary" onClick={handleAddStore} disabled={addingStore||!newStoreName.trim()}>{addingStore?'⏳ Προσθήκη...':'➕ Προσθήκη καταστήματος'}</button>
           </div>}
           <div className="card">
-            <div className="section-label">Λίστα καταστημάτων ({filteredStoreRows.length}/{storesList.length})</div>
+            <div className="section-label">Καταστήματα και πελάτες ({filteredStoreRows.length}/{storesList.length})</div>
             <div className="settings-store-search">
               <input
                 className="text-input"
@@ -4055,6 +4102,23 @@ ${table}
             </div>
             <button className="btn-ghost" style={{marginTop:'12px'}} onClick={loadStores}>🔄 Ανανέωση</button>
           </div>
+</div>}
+      {tab === 'settings' && (
+        <div key="settings" className="fade-in">
+          {process.env.NEXT_PUBLIC_TRACKMATE_REDESIGN_DEMO==='true' && <div className="card"><div className="card-title">Δοκιμαστικά δεδομένα</div><div className="card-sub">Η επαναφορά επηρεάζει μόνο τα συνθετικά δεδομένα αυτής της καρτέλας.</div><button className="tk-btn" onClick={()=>{if(window.confirm('Επαναφορά μόνο των δοκιμαστικών δεδομένων;')){serviceReports.clearDraft?.();resetDemoFixtures();window.location.reload();}}}>Επαναφορά δοκιμαστικών δεδομένων</button></div>}
+          <div className="card">
+            <div className="card-title">📥 Εξαγωγή δεδομένων</div>
+            <div className="card-sub">Κατέβασε τα δεδομένα σε Excel για να τα ανεβάσεις στο SharePoint</div>
+            <div style={{display:'flex',gap:'8px',flexWrap:'wrap',marginTop:'4px'}}>
+              <div style={{fontSize:'12px',color:'#6b7280',flex:1}}>
+                Περιλαμβάνει: <strong>Αποθήκη</strong> ({warehouseItems.length} μηχανήματα) και <strong>Κινήσεις</strong> ({inventory.length} εγγραφές) σε 2 sheets.
+              </div>
+            </div>
+            <button className="btn-export" onClick={handleExportExcel}>
+              📥 Κατέβασε Excel
+            </button>
+          </div>
+          {outlookAllowed && <OutlookTechnicalSettings model={outlook} callbackError={router.query.error} authorized={outlookAllowed}/>}
           {!isViewer && (
             <div className="card">
               <div className="section-label">🗑️ Κάδος διαγραμμένων{trashItems.length > 0 ? ` (${trashItems.length})` : ''}</div>
@@ -4124,28 +4188,14 @@ ${table}
               <span className="sb-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12l9-9 9 9"/><path d="M5 10v10h14V10"/><path d="M9 20v-6h6v6"/></svg></span>
               <span className="sb-label">Αρχική</span>
             </button>
-            {!isViewer && <button className={`sb-item ${tab==='scan'?'active':''}`} onClick={()=>handleTabClick('scan')} data-tip="Scan" aria-label="Scan">
-              <span className="sb-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M6.5 6.5h.01M17.5 6.5h.01M6.5 17.5h.01M17.5 17.5h.01M3 7V5a2 2 0 012-2h2M3 17v2a2 2 0 002 2h2m10-16h2a2 2 0 012 2v2m0 10v2a2 2 0 01-2 2h-2M12 12h.01"/></svg></span>
-              <span className="sb-label">Scan</span>
-            </button>}
-            <button className={`sb-item ${tab==='inventory'?'active':''}`} onClick={()=>handleTabClick('inventory')} data-tip="Κινήσεις" aria-label="Κινήσεις">
-              <span className="sb-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></span>
-              <span className="sb-label">Κινήσεις</span>
-            </button>
-            <button className={`sb-item ${tab==='warehouse'?'active':''}`} onClick={()=>handleTabClick('warehouse')} data-tip="Αποθήκη" aria-label="Αποθήκη">
-              <span className="sb-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/></svg></span>
-              <span className="sb-label">Αποθήκη</span>
-            </button>
-            <button className={`sb-item ${tab==='history'?'active':''}`} onClick={()=>handleTabClick('history')} data-tip="Ιστορικό" aria-label="Ιστορικό">
-              <span className="sb-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg></span>
-              <span className="sb-label">Ιστορικό</span>
-            </button>
+            <button className={`sb-item ${MACHINE_TABS.includes(tab)?'active':''}`} onClick={()=>handleTabClick('warehouse')} aria-label="Μηχανήματα" data-tip="Μηχανήματα"><span className="sb-icon">▦</span><span className="sb-label">Μηχανήματα</span></button>
             <button className={`sb-item ${(tab==='tickets'||tab==='outlook')?'active':''}`} onClick={()=>handleTabClick('tickets')} data-tip="Tickets" aria-label="Tickets">
               <span className="sb-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 8l9 6 9-6"/><rect x="3" y="5" width="18" height="14" rx="2"/></svg></span>
               <span className="sb-label">Tickets</span>
               {openTicketsCount > 0 && <span className="sb-badge">{openTicketsCount}</span>}
             </button>
             {REPORTS_VISIBLE && !isViewer && <button className={`sb-item ${tab==='service-reports'?'active':''}`} onClick={()=>handleTabClick('service-reports')} data-tip="Δελτία εξυπηρέτησης" aria-label="Δελτία εξυπηρέτησης"><span className="sb-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/></svg></span><span className="sb-label">Δελτία εξυπηρέτησης</span></button>}
+            <button className={`sb-item ${tab==='customers'?'active':''}`} onClick={()=>handleTabClick('customers')} data-tip="Πελάτες" aria-label="Πελάτες"><span className="sb-icon">◎</span><span className="sb-label">Πελάτες</span></button>
             <div className="sb-section" style={{marginTop:'12px'}}>Διαχείριση</div>
             <button className={`sb-item ${tab==='settings'?'active':''}`} onClick={()=>handleTabClick('settings')} data-tip="Ρυθμίσεις" aria-label="Ρυθμίσεις">
               <span className="sb-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg></span>
@@ -4175,19 +4225,9 @@ ${table}
         <div className="desktop-main">
           <div className="desktop-header">
             <div className="desktop-title">
-              {tab==='home'?'Αρχική':tab==='scan'?'Scan':tab==='inventory'?'Κινήσεις':tab==='warehouse'?'Αποθήκη':tab==='history'?'Ιστορικό':tab==='tickets'?'Tickets':tab==='outlook'?'Εισερχόμενα Outlook':tab==='service-reports'?'Δελτία εξυπηρέτησης':'Ρυθμίσεις'}
+              {tab==='home'?'Αρχική':tab==='scan'?'Scan':tab==='inventory'?'Κινήσεις':tab==='warehouse'?'Αποθήκη':tab==='history'?'Ιστορικό':tab==='tickets'?'Tickets':tab==='outlook'?'Εισερχόμενα Outlook':tab==='service-reports'?'Δελτία εξυπηρέτησης':tab==='customers'?'Πελάτες':'Ρυθμίσεις'}
             </div>
-            {(tab==='inventory' || tab==='warehouse') && (
-              <div className="desktop-header-actions">
-                {tab==='inventory' && ['Όλα','Επισκευή'].map(f => (
-                  <button key={f} className={`filter-pill ${filterAction===(f==='Επισκευή'?'Εισαγωγή για επισκευή':f)?'active':''}`}
-                    onClick={()=>setFilterAction(f==='Επισκευή'?'Εισαγωγή για επισκευή':'Όλα')}>
-                    {f}
-                  </button>
-                ))}
-                {!isViewer && <button className="btn-new" onClick={()=>handleTabClick('scan')}>+ Νέα καταχώρηση</button>}
-              </div>
-            )}
+            {globalSearchBox()}
           </div>
           <div className="desktop-content">
             {tabContent}
@@ -4220,32 +4260,19 @@ ${table}
               </div>
             )}
           </div>
+          {globalSearchBox()}
           <nav className="mob-nav">
             <button className={`mob-nav-btn ${tab==='home'?'active':''}`} onClick={()=>handleTabClick('home')}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12l9-9 9 9"/><path d="M5 10v10h14V10"/><path d="M9 20v-6h6v6"/></svg>
               <span>Αρχική</span>
             </button>
-            {!isViewer && <button className={`mob-nav-btn ${tab==='scan'?'active':''}`} onClick={()=>handleTabClick('scan')}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M6.5 6.5h.01M17.5 6.5h.01M6.5 17.5h.01M17.5 17.5h.01M3 7V5a2 2 0 012-2h2M3 17v2a2 2 0 002 2h2m10-16h2a2 2 0 012 2v2m0 10v2a2 2 0 01-2 2h-2M12 12h.01"/></svg>
-              <span>Scan</span>
-            </button>}
-            <button className={`mob-nav-btn ${tab==='inventory'?'active':''}`} onClick={()=>handleTabClick('inventory')}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
-              <span>Κινήσεις</span>
-            </button>
-            <button className={`mob-nav-btn ${tab==='warehouse'?'active':''}`} onClick={()=>handleTabClick('warehouse')}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/></svg>
-              <span>Αποθήκη</span>
-            </button>
-            <button className={`mob-nav-btn ${tab==='history'?'active':''}`} onClick={()=>handleTabClick('history')}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-              <span>Ιστορικό</span>
-            </button>
+            <button className={`mob-nav-btn ${MACHINE_TABS.includes(tab)?'active':''}`} onClick={()=>handleTabClick('warehouse')} aria-label="Μηχανήματα"><span>▦</span><span>Μηχανήματα</span></button>
             <button className={`mob-nav-btn ${(tab==='tickets'||tab==='outlook')?'active':''}`} onClick={()=>handleTabClick('tickets')}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 8l9 6 9-6"/><rect x="3" y="5" width="18" height="14" rx="2"/></svg>
-              <span>Tickets</span>
+              <span>Tickets{openTicketsCount>0?' · '+openTicketsCount:''}</span>
             </button>
             {REPORTS_VISIBLE && !isViewer && <button className={`mob-nav-btn ${tab==='service-reports'?'active':''}`} onClick={()=>handleTabClick('service-reports')} aria-label="Δελτία εξυπηρέτησης"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/></svg><span>Δελτία</span></button>}
+            <button className={`mob-nav-btn ${tab==='customers'?'active':''}`} onClick={()=>handleTabClick('customers')} aria-label="Πελάτες"><span>◎</span><span>Πελάτες</span></button>
             <button className={`mob-nav-btn ${tab==='settings'?'active':''}`} onClick={()=>handleTabClick('settings')}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
               <span>Ρυθμίσεις</span>
@@ -4489,6 +4516,18 @@ ${table}
       )}
 
       <style jsx global>{`
+      .redesign-machine-nav{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}
+      .redesign-search{position:relative;width:min(420px,100%);min-width:0}
+      .redesign-search-results{position:absolute;top:calc(100% + 6px);right:0;left:0;z-index:90;max-height:55vh;overflow:auto;background:var(--bg2,#171722);border:1px solid var(--border,#343442);border-radius:12px;padding:8px;box-shadow:0 10px 24px #0005}
+      .redesign-search-results button{display:flex;flex-direction:column;align-items:flex-start;gap:4px;width:100%;padding:10px;border:0;border-bottom:1px solid var(--border,#343442);background:none;color:var(--t1);text-align:left;cursor:pointer}
+      .redesign-search-results button small{color:var(--t3);font-size:10px;text-transform:uppercase;letter-spacing:.04em}
+      .redesign-search-results>span{display:block;color:var(--t2);padding:10px}
+      .redesign-demo-banner{border:1px solid #ca8a04;border-radius:10px;padding:10px;margin-bottom:12px;font-size:12px;color:#eab308;background:#ca8a0410;font-weight:600}
+      .redesign-analytics{margin-bottom:14px}.redesign-analytics>summary{cursor:pointer;padding:14px;border:1px solid var(--border);border-radius:12px;color:var(--t1);margin-bottom:12px;font-weight:600}
+      .redesign-ticket-plan{display:flex;flex-wrap:wrap;gap:12px;margin:12px 0;padding:12px;background:var(--glass);border-radius:10px;border:1px solid var(--border)}.redesign-ticket-plan>div{flex:1;min-width:100px;display:grid;gap:4px}.redesign-ticket-plan small{color:var(--t3);font-size:11px}.redesign-ticket-plan strong{font-size:13px;color:var(--t1)}.redesign-filter{width:auto;min-width:105px;max-width:180px}.redesign-related{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.redesign-related .machine-card-label{width:100%}
+      .mob-header .redesign-search{margin:0 12px 8px;width:auto}.mob-header .redesign-search-results{left:0;right:0}.mob-nav-btn{min-width:62px}
+      @media(max-width:600px){.redesign-ticket-plan>div{min-width:calc(50% - 12px)}.redesign-filter{max-width:100%;flex:1}.redesign-machine-nav .tk-btn{flex:1;white-space:nowrap}.redesign-search-results{max-height:42vh}}
+
         @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
 
         *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
