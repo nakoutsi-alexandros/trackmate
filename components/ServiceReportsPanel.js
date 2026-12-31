@@ -8,6 +8,15 @@ const SAMPLE_MACHINES=[{serialNumber:'TEST-SN-001',model:'CashDro 5',store:'Δο
 const SAMPLE_STORES=[{name:'Δοκιμαστικό κατάστημα',address:'Δοκιμαστική οδός 1',phone:'0000000000'}];
 const initialSignatures=()=>({technician:[],customer:[]});
 const emptyPart=()=>({code:'',description:'',quantity:'1',price:'',discount:'0'});
+const canonicalDateTime=(type,value)=>{
+  const raw=String(value||'').trim();
+  if(type==='date'){
+    const match=raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    return match?match[3]+'-'+match[2].padStart(2,'0')+'-'+match[1].padStart(2,'0'):raw;
+  }
+  const match=raw.match(/^(\d{1,2}):(\d{2})$/);
+  return match?match[1].padStart(2,'0')+':'+match[2]:raw;
+};
 
 export function useServiceReports(active,user){
   const [mode,setMode]=useState(null), [reports,setReports]=useState([]),[demoReports,setDemoReports]=useState([]);
@@ -41,7 +50,7 @@ export function useServiceReports(active,user){
   const useMachine=t=>{if(t)setForm(f=>({...f,serial:t.serialNumber||'',product:t.model||'',customer:t.store||f.customer}));};
   const useStore=t=>{if(t)setForm(f=>({...f,customer:t.name,address:t.address||'',phone:t.phone||''}));};
   const review=()=>{
-    try{const clean=normalizeDetails(form);setForm(clean);setPhase('sign');setSignatures(initialSignatures());setConfirmed(false);setError('');}
+    try{const clean=normalizeDetails({...form,date:canonicalDateTime('date',form.date),start:canonicalDateTime('time',form.start),end:canonicalDateTime('time',form.end)});setForm(clean);setPhase('sign');setSignatures(initialSignatures());setConfirmed(false);setError('');}
     catch(e){setError(e.message);}
   };
   const edit=()=>{if(locked||pending.current)return;setPhase('edit');setSignatures(initialSignatures());setConfirmed(false);setError('');};
@@ -110,7 +119,29 @@ function SignaturePad({label,value,onChange,disabled}){
     </svg><small>Υπογραφή με δάχτυλο, γραφίδα ή ποντίκι.</small></div>;
 }
 const fieldLabels={customer:'Επωνυμία / κατάστημα',address:'Διεύθυνση',contact:'Αρμόδιος πελάτη',phone:'Τηλέφωνο',product:'Είδος / μοντέλο',serial:'Σειριακός αριθμός',registry:'Αρ. μητρώου',problem:'Περιγραφή προβλήματος',technician:'Τεχνικός',work:'Είδος εργασιών / τι έγινε',remarks:'Παρατηρήσεις – σχόλια',shipment:'Δελτίο αποστολής / ημερομηνία',ticketId:'Σχετικό ticket',signerCustomer:'Ονοματεπώνυμο πελάτη',signerTechnician:'Ονοματεπώνυμο για την εταιρεία',date:'Ημερομηνία',start:'Έναρξη εργασίας',end:'Λήξη εργασίας',coverage:'Κάλυψη',location:'Τόπος εργασίας'};
+function DateTimeField({k,value,onChange,type,required,disabled}){
+  const [manual,setManual]=useState(false), native=useRef(null);
+  const label=fieldLabels[k]+(required?' *':'');
+  const canonical=canonicalDateTime(type,value);
+  const dateMatch=String(value||'').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const typed=type==='date'&&dateMatch?dateMatch[3]+'/'+dateMatch[2]+'/'+dateMatch[1]:value||'';
+  const nativeValue=type==='date'?( /^\d{4}-\d{2}-\d{2}$/.test(canonical)&&Number.isFinite(Date.parse(canonical))&&new Date(canonical).toISOString().slice(0,10)===canonical?canonical:'' ):( /^([01]\d|2[0-3]):[0-5]\d$/.test(canonical)?canonical:'' );
+  const pick=()=>{
+    const el=native.current;
+    if(!el)return;
+    try{if(typeof el.showPicker==='function'){el.showPicker();return;}}catch{}
+    el.focus();
+  };
+  return <div className="sr-field sr-date-field">
+    <span>{label}</span>
+    <div className="sr-date-row">
+      {manual?<input aria-label={label} type="text" inputMode="text" placeholder={type==='date'?'ΗΗ/ΜΜ/ΕΕΕΕ':'ΩΩ:ΛΛ (24ωρο)'} maxLength={type==='date'?10:5} disabled={disabled} required={required} value={typed} onChange={e=>onChange(k,e.target.value)}/>:<><input aria-label={label} ref={native} type={type} required={required} disabled={disabled} value={nativeValue} onChange={e=>onChange(k,e.target.value)}/><button type="button" className="sr-button sr-pick" aria-label={(type==='date'?'Άνοιγμα ημερολογίου: ':'Άνοιγμα ρολογιού: ')+fieldLabels[k]} disabled={disabled} onClick={pick}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">{type==='date'?<><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 10h18"/></>:<><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>}</svg><span>Επιλογή</span></button></>}
+    </div>
+    <button type="button" className="sr-mode" disabled={disabled} aria-label={(manual?'Επιλογή: ':'Πληκτρολόγηση: ')+fieldLabels[k]} onClick={()=>setManual(v=>!v)}>{manual?'Επιλογή από '+(type==='date'?'ημερολόγιο':'ρολόι'):'Χειροκίνητη πληκτρολόγηση'}</button>
+  </div>;
+}
 function Field({k,value,onChange,type='text',required=false,wide=false,options,disabled=false}){
+  if(type==='date'||type==='time')return <DateTimeField {...{k,value,onChange,type,required,disabled}}/>;
   return <label className={'sr-field'+(wide?' sr-wide':'')}><span>{fieldLabels[k]}{required?' *':''}</span>{options?<select disabled={disabled} value={value||''} onChange={e=>onChange(k,e.target.value)}>{options.map(v=><option key={v}>{v}</option>)}</select>:type==='textarea'?<textarea disabled={disabled} rows={3} value={value||''} onChange={e=>onChange(k,e.target.value)} required={required}/>:<input disabled={disabled} type={type} value={value||''} onChange={e=>onChange(k,e.target.value)} required={required}/>}</label>;
 }
 function Section({title,children}){return <section className="sr-card"><h3>{title}</h3>{children}</section>;}
@@ -174,6 +205,7 @@ export default function ServiceReportsPanel({model:m,tickets,inventory,stores}){
       .sr-shell{max-width:980px;margin:0 auto;padding:10px 0 32px;min-width:0;color:var(--t1);font:inherit}
       .sr-header{display:flex;justify-content:space-between;margin-bottom:16px}.sr-kicker{font-size:10px;letter-spacing:.13em;color:var(--acc);font-weight:800}.sr-header h2{font-size:24px;margin:4px 0}.sr-header p,.sr-muted,.sr-shell small{color:var(--t3);font-size:12px;line-height:1.55}.sr-notice,.sr-error,.sr-review{padding:14px;border:1px solid var(--border2);border-radius:12px;background:var(--glass);margin:12px 0;font-size:13px;line-height:1.6}.sr-notice{border-color:var(--og);color:var(--orange)}.sr-error{border-color:var(--rg);color:var(--red)}.sr-review p{color:var(--t3);margin-bottom:10px}.sr-tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:5px;border:1px solid var(--border);background:var(--bg2);border-radius:12px;margin:14px 0}.sr-tabs button,.sr-button,.sr-primary{font:inherit;font-size:13px;font-weight:650;cursor:pointer;border:1px solid var(--border2);border-radius:9px;color:var(--t1);background:var(--glass);padding:10px 13px}.sr-tabs button{border-color:transparent}.sr-tabs button[aria-pressed=true]{background:var(--glow2);color:var(--acc);border-color:var(--border2)}.sr-tabs span{margin-left:7px;color:var(--t3)}.sr-button:hover{border-color:var(--acc)}.sr-primary{display:inline-block;background:var(--acc2);color:white;border-color:transparent;padding:12px 16px}.sr-primary:disabled,.sr-button:disabled,.sr-tabs button:disabled{opacity:.5;cursor:default}
       .sr-card{background:var(--glass);border:1px solid var(--border);border-radius:13px;padding:16px;margin:0 0 12px;min-width:0}.sr-card h3{font-size:15px;margin-bottom:14px;color:var(--t1)}.sr-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}.sr-wide{grid-column:1/-1}.sr-field{display:flex;flex-direction:column;gap:6px;min-width:0}.sr-field span,.sr-details dt{color:var(--t3);font-size:12px;font-weight:600}.sr-field input,.sr-field textarea,.sr-field select,.sr-search{box-sizing:border-box;min-width:0;width:100%;padding:11px 12px;border:1px solid var(--border2);border-radius:9px;background:var(--bg3);color:var(--t1);font:inherit;font-size:14px;outline:none}.sr-field input:focus,.sr-field textarea:focus,.sr-search:focus{border-color:var(--acc)}.sr-field textarea{resize:vertical}.sr-lookup{padding:0 0 14px;margin-bottom:14px;border-bottom:1px solid var(--border)}.sr-matches{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.sr-matches button{text-align:left;overflow-wrap:anywhere;max-width:100%}.sr-part{border:1px solid var(--border);border-radius:10px;padding:12px;margin:12px 0}.sr-part-head,.sr-signature-head,.sr-actions{display:flex;align-items:center;gap:8px;justify-content:space-between;margin-bottom:9px}.sr-actions .sr-search{flex:1}.sr-details dd{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;margin-top:3px}.sr-part-summary{display:flex;flex-direction:column;font-size:13px;gap:4px;padding:8px;border-bottom:1px solid var(--border)}.sr-part-summary span{color:var(--t3)}
+      .sr-date-row{display:flex;gap:6px;align-items:stretch;min-width:0}.sr-date-row input{flex:1;min-width:0;width:0}.sr-date-row .sr-pick{flex:none;padding:9px 10px;white-space:nowrap;display:flex;align-items:center;gap:4px}.sr-pick span{color:inherit}.sr-mode{align-self:flex-start;border:0;background:none;color:var(--acc);padding:3px 0;font:inherit;font-size:12px;cursor:pointer;text-decoration:underline;text-underline-offset:2px}.sr-mode:disabled{opacity:.5;cursor:default}
       .sr-signature{min-width:0}.sr-sign-pad{width:100%;display:block;aspect-ratio:3/1;background:#fff;border:1px solid #adb4c1;border-radius:9px;touch-action:none;user-select:none;cursor:crosshair}.sr-confirm{display:flex;align-items:flex-start;gap:8px;margin-top:16px;font-size:13px;line-height:1.5}.sr-confirm input{margin-top:3px;accent-color:var(--acc2)}.sr-history-row{width:100%;text-align:left;background:var(--glass);border:1px solid var(--border);border-radius:12px;color:var(--t1);padding:14px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:8px;cursor:pointer;font:inherit}.sr-history-row div{display:flex;flex-direction:column;gap:4px;min-width:0;overflow-wrap:anywhere}.sr-history-row span{color:var(--green);font-size:11px;flex-shrink:0}.sr-history-row:hover{border-color:var(--acc)}
       @media(max-width:600px){.sr-shell{padding:4px 0 24px}.sr-header h2{font-size:21px}.sr-card{padding:13px}.sr-grid{grid-template-columns:1fr}.sr-primary{width:100%}.sr-actions{flex-wrap:wrap}.sr-actions .sr-search{flex-basis:100%}.sr-history-row{align-items:flex-start}.sr-field input,.sr-field select,.sr-field textarea,.sr-search{font-size:16px}}
     `}</style>
