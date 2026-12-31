@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { demoFetch as fetch } from '../lib/redesignDemoClient';
 
 const LABELS = {
   review: 'Προς έλεγχο', ready: 'Έτοιμα για ticket', pending: 'Σε αναμονή',
@@ -30,6 +31,7 @@ const ERRORS = {
   storage_error: 'Δεν ήταν δυνατή η πρόσβαση στο αρχείο εισαγωγής. Δοκιμάστε ξανά αργότερα.',
   wrong_sheet: 'Το αρχείο εισαγωγής δεν έχει τη σωστή ρύθμιση.',
   token_error: 'Η σύνδεση Microsoft δεν ολοκληρώθηκε. Δοκιμάστε ξανά.',
+  demo_connection: 'Η σύνδεση με πραγματικό Outlook δεν επιτρέπεται στη δοκιμή.',
 };
 const messageFor = (code, fallback) => typeof code === 'string' && Object.hasOwn(ERRORS, code) ? ERRORS[code] : fallback;
 const time = value => value ? new Date(value).toLocaleString('el-GR') : '—';
@@ -127,7 +129,7 @@ export function useOutlookBadge(active) {
   return active ? count : null;
 }
 
-export default function OutlookLivePanel({ model, onBack, callbackError, authorized }) {
+export default function OutlookLivePanel({ model, onBack, onSettings, callbackError, authorized }) {
   const { data, error, busy, filter, setFilter, load, action } = model;
   const group = QUEUE_GROUPS[filter];
   const records = data?.records?.filter(r => group.states.includes(r.state)) || [];
@@ -151,26 +153,16 @@ export default function OutlookLivePanel({ model, onBack, callbackError, authori
       </div>
       {!authorized ? <div className="tk-empty">{authorized === null ? 'Φόρτωση…' : 'Η πρόσβαση στο Outlook είναι διαθέσιμη μόνο στον εξουσιοδοτημένο διαχειριστή.'}</div> : <>
         {(error || callbackMessage) && <div className="error-banner" role="alert">⚠️ {error || callbackMessage}</div>}
-        <section className="tk-detail outlook-connection">
+        <section className="tk-detail outlook-connection" aria-label="Κατάσταση Outlook">
           <div className="tk-detail-head outlook-connection-head">
             <div>
               <div className="tk-detail-id-row"><span className={'tk-status ' + connectionClass}>{connection}</span></div>
-              <div className="tk-detail-store">Σύνδεση Microsoft Outlook</div>
-              <div className="tk-subtitle">{data?.autoCreate ? 'Αυτόματη δημιουργία ενεργή' : data?.writeEnabled ? 'Δημιουργία μόνο μετά από έλεγχο' : 'Δοκιμαστική λειτουργία · Χωρίς δημιουργία tickets'}</div>
+              <div className="tk-subtitle">{data?.demo ? 'Δοκιμαστικά δεδομένα · χωρίς πραγματικό Outlook' : data?.autoCreate ? 'Αυτόματη δημιουργία ενεργή' : data?.writeEnabled ? 'Δημιουργία μόνο μετά από έλεγχο' : 'Χωρίς δημιουργία tickets'}</div>
+              <div className="tk-subtitle">Τελευταίος επιτυχής έλεγχος: {time(data?.lastSync)}</div>
             </div>
-            <div className="tk-header-actions">
-              <button type="button" className="tk-btn" disabled={busy || !data || data.busy} onClick={() => action('connect')}>
-                {data?.connected ? 'Επανασύνδεση' : 'Σύνδεση Outlook'}
-              </button>
-              <button type="button" className="tk-btn primary" disabled={busy || !data?.connected || data?.needsReconnect || data?.busy} onClick={() => action('sync')}>
-                {busy ? 'Επεξεργασία…' : '↻ Έλεγχος νέων email'}
-              </button>
-            </div>
+            {onSettings && <button type="button" className="tk-btn" onClick={onSettings}>Ρυθμίσεις Outlook</button>}
           </div>
-          <div className="outlook-timestamps">
-            <div><span>Τελευταίος επιτυχής έλεγχος</span><strong>{time(data?.lastSync)}</strong></div>
-            <div><span>Ελεγμένα έως</span><strong>{time(data?.cursor)}</strong></div>
-          </div>
+          {data?.needsReconnect && <div className="tk-missing-banner">Χρειάζεται επανασύνδεση από τις ρυθμίσεις.</div>}
           {data?.busy && <div className="tk-subtitle">Υπάρχει ενεργός ή εκκρεμής συγχρονισμός.</div>}
           {data?.lastResult?.ok === false && <div className="error-banner" role="alert">{messageFor(data.lastResult.code, 'Ο τελευταίος έλεγχος απέτυχε.')}</div>}
         </section>
@@ -223,4 +215,43 @@ export default function OutlookLivePanel({ model, onBack, callbackError, authori
       </>}
     </div>
   );
+}
+
+// Technical controls are deliberately separated from the everyday ticket queue.
+export function OutlookTechnicalSettings({ model, authorized, callbackError }) {
+  const {data,error,busy,load,action}=model;
+  if(!authorized) return null;
+  const connection = !data ? 'Έλεγχος σύνδεσης' : data.needsReconnect
+    ? 'Χρειάζεται επανασύνδεση' : data.connected ? 'Συνδεδεμένο' : 'Μη συνδεδεμένο';
+  const connectionClass = data?.connected && !data.needsReconnect ? 'st-new' : 'st-missing';
+  const callbackMessage = typeof callbackError === 'string'
+    ? messageFor(callbackError, 'Η σύνδεση Microsoft δεν ολοκληρώθηκε.') : '';
+  return <section className="tk-page outlook-page" aria-label="Ρυθμίσεις Outlook">
+    <div className="tk-header"><div><h2 className="tk-title">Ρυθμίσεις Outlook</h2><p className="tk-subtitle">Τεχνική διαχείριση σύνδεσης email</p></div><button type="button" className="tk-btn" onClick={load} disabled={busy}>↻ Ανανέωση</button></div>
+    {(error || callbackMessage) && <div className="error-banner" role="alert">⚠️ {error || callbackMessage}</div>}
+        <section className="tk-detail outlook-connection">
+          <div className="tk-detail-head outlook-connection-head">
+            <div>
+              <div className="tk-detail-id-row"><span className={'tk-status ' + connectionClass}>{connection}</span></div>
+              <div className="tk-detail-store">Σύνδεση Microsoft Outlook</div>
+              <div className="tk-subtitle">{data?.autoCreate ? 'Αυτόματη δημιουργία ενεργή' : data?.writeEnabled ? 'Δημιουργία μόνο μετά από έλεγχο' : 'Δοκιμαστική λειτουργία · Χωρίς δημιουργία tickets'}</div>
+            </div>
+            <div className="tk-header-actions">
+              <button type="button" className="tk-btn" disabled={busy || !data || data.busy || data.demo} onClick={() => action('connect')}>
+                {data?.connected ? 'Επανασύνδεση' : 'Σύνδεση Outlook'}
+              </button>
+              <button type="button" className="tk-btn primary" disabled={busy || !data?.connected || data?.needsReconnect || data?.busy} onClick={() => action('sync')}>
+                {busy ? 'Επεξεργασία…' : '↻ Έλεγχος νέων email'}
+              </button>
+            </div>
+          </div>
+          <div className="outlook-timestamps">
+            <div><span>Τελευταίος επιτυχής έλεγχος</span><strong>{time(data?.lastSync)}</strong></div>
+            <div><span>Ελεγμένα έως</span><strong>{time(data?.cursor)}</strong></div>
+          </div>
+          {data?.busy && <div className="tk-subtitle">Υπάρχει ενεργός ή εκκρεμής συγχρονισμός.</div>}
+          {data?.lastResult?.ok === false && <div className="error-banner" role="alert">{messageFor(data.lastResult.code, 'Ο τελευταίος έλεγχος απέτυχε.')}</div>}
+        </section>
+    {data?.demo && <div className="tk-missing-banner">ΔΟΚΙΜΗ: ο έλεγχος email προσομοιώνεται. Δεν υπάρχει εξωτερική σύνδεση.</div>}
+  </section>;
 }
