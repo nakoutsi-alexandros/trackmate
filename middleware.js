@@ -1,100 +1,39 @@
-// middleware.js
-// Προστατεύει όλα τα routes εκτός από /login και /api/auth/*
-// Ελέγχει ύπαρξη ΚΑΙ εγκυρότητα του HMAC-signed session cookie.
-
-import { NextResponse } from 'next/server';
-
-const COOKIE_NAME = 'trackmate_session';
-// Πρέπει να ταιριάζει με το COOKIE_SECRET στο lib/auth.js
-const COOKIE_SECRET = process.env.COOKIE_SECRET || 'dev-only-insecure-secret-change-me';
-
-// Web Crypto HMAC-SHA256 verification (Edge Runtime compatible)
-async function isValidToken(token) {
-  try {
-    const dot = token.lastIndexOf('.');
-    if (dot < 0) return false;
-
-    const payload = token.slice(0, dot);
-    const sig     = token.slice(dot + 1);
-
-    const encoder = new TextEncoder();
-    const key = await crypto.subtle.importKey(
-      'raw',
-      encoder.encode(COOKIE_SECRET),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['verify'],
-    );
-
-    // base64url → Uint8Array
-    const b64 = sig.replace(/-/g, '+').replace(/_/g, '/');
-    const padded = b64.padEnd(b64.length + (4 - (b64.length % 4)) % 4, '=');
-    const sigBytes = Uint8Array.from(atob(padded), c => c.charCodeAt(0));
-
-    return crypto.subtle.verify('HMAC', key, sigBytes, encoder.encode(payload));
-  } catch {
-    return false;
-  }
+// HMAC verification + expiry and role validation also at the Edge boundary.
+import {NextResponse} from 'next/server';
+import {sessionSecret,validSessionClaims} from './lib/authSession.mjs';
+import {redesignDemoRequested,redesignDemoActive} from './lib/redesignDemoGate.mjs';
+const COOKIE_NAME='trackmate_session';
+const runtime=()=>({COOKIE_SECRET:process.env.COOKIE_SECRET,NODE_ENV:process.env.NODE_ENV,VERCEL_ENV:process.env.VERCEL_ENV,VERCEL_GIT_COMMIT_REF:process.env.VERCEL_GIT_COMMIT_REF,TRACKMATE_REDESIGN_DEMO:process.env.TRACKMATE_REDESIGN_DEMO,NEXT_PUBLIC_TRACKMATE_REDESIGN_DEMO:process.env.NEXT_PUBLIC_TRACKMATE_REDESIGN_DEMO,TRACKMATE_REDESIGN_LOCAL_DEMO:process.env.TRACKMATE_REDESIGN_LOCAL_DEMO});
+function decode(value){const b64=value.replace(/-/g,'+').replace(/_/g,'/');return Uint8Array.from(atob(b64.padEnd(Math.ceil(b64.length/4)*4,'=')),c=>c.charCodeAt(0));}
+async function isValidToken(token,env){
+  try{
+    const secret=sessionSecret(env);if(!secret||typeof token!=='string'||token.length>4096)return false;
+    const dot=token.lastIndexOf('.');if(dot<0)return false;
+    const payload=token.slice(0,dot),sig=token.slice(dot+1);
+    if(!/^[A-Za-z0-9_-]+$/.test(payload)||!/^[A-Za-z0-9_-]{43}$/.test(sig))return false;
+    const encoder=new TextEncoder();
+    const key=await crypto.subtle.importKey('raw',encoder.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['verify']);
+    if(!(await crypto.subtle.verify('HMAC',key,decode(sig),encoder.encode(payload))))return false;
+    return validSessionClaims(JSON.parse(new TextDecoder().decode(decode(payload))));
+  }catch{return false;}
 }
-
-export async function middleware(request) {
-  const { pathname } = request.nextUrl;
-
-  // Επιτρεπόμενα paths χωρίς auth
-  const publicPaths = [
-    '/login',
-    '/api/auth/login',
-    '/api/auth/logout',
-    '/api/auth/me',
-    '/api/tickets/inbound', // καλείται από Gmail Apps Script, έχει δικό του μυστικό κλειδί
-    '/api/tickets/request', // φόρμα αιτήματος πελατών — δημόσια, με προστασία από spam
-    '/support',             // η σελίδα της φόρμας (για τους πελάτες, χωρίς login)
-    '/request',             // παλιό link της ίδιας φόρμας
-    '/icon-192-v2.png',
-    '/favicon-v2.png',
-  ];
-
-  // Static files και Next.js internals - τα αφήνουμε να περάσουν
-  if (
-    pathname.startsWith('/_next') ||
-    pathname.startsWith('/favicon') ||
-    pathname.startsWith('/static')
-  ) {
-    return NextResponse.next();
+const AUTH_PUBLIC=new Set(['/api/auth/login','/api/auth/logout','/api/auth/me']);
+const PUBLIC=new Set(['/login',...AUTH_PUBLIC,'/api/tickets/inbound','/api/tickets/request','/api/outlook-pilot/run','/api/outlook-live/run','/support','/request','/icon-192-v2.png','/favicon-v2.png']);
+const denied=(error,status)=>NextResponse.json({error},{status,headers:{'Cache-Control':'private, no-store'}});
+export async function middleware(request){
+  const {pathname}=request.nextUrl;
+  // Even an accidentally misconfigured demo may never reach the provider APIs.
+  const env=runtime();
+  if(redesignDemoRequested(env)&&pathname.startsWith('/api/')){
+    if(!AUTH_PUBLIC.has(pathname)&&!(pathname==='/api/redesign-demo/status'&&redesignDemoActive(env)))return denied('Μόνο δοκιμαστικά δεδομένα σε αυτή την έκδοση.',403);
   }
-
-  // Outlook pilot scheduler: the exact route validates its own independent secret.
-  if (pathname === '/api/outlook-pilot/run' || pathname === '/api/outlook-live/run') return NextResponse.next();
-
-  // Επιτρεπόμενα public paths
-  if (publicPaths.some((p) => pathname === p || pathname.startsWith(p + '/') || (p.startsWith('/api/') && pathname.startsWith(p)))) {
-    return NextResponse.next();
+  if(pathname.startsWith('/_next/')||pathname.startsWith('/favicon')||pathname.startsWith('/static/'))return NextResponse.next();
+  if(PUBLIC.has(pathname))return NextResponse.next();
+  const cookie=request.cookies.get(COOKIE_NAME);
+  if(!cookie||!(await isValidToken(cookie.value,env))){
+    if(pathname.startsWith('/api/'))return denied(cookie?'Session expired':'Not authenticated',401);
+    const login=new URL('/login',request.url);if(cookie)login.searchParams.set('expired','1');return NextResponse.redirect(login);
   }
-
-  // Έλεγχος ύπαρξης cookie
-  const sessionCookie = request.cookies.get(COOKIE_NAME);
-  if (!sessionCookie) {
-    if (pathname.startsWith('/api/')) {
-      return NextResponse.json({ error: 'Not authenticated' }, { status: 401 });
-    }
-    return NextResponse.redirect(new URL('/login', request.url));
-  }
-
-  // Έλεγχος εγκυρότητας HMAC — απορρίπτουμε παλιά/πλαστά cookies
-  const valid = await isValidToken(sessionCookie.value);
-  if (!valid) {
-    if (pathname.startsWith('/api/')) {
-      return NextResponse.json({ error: 'Session expired' }, { status: 401 });
-    }
-    // Redirect στο login — θα καθαρίσει το παλιό cookie μέσω logout
-    const loginUrl = new URL('/login', request.url);
-    loginUrl.searchParams.set('expired', '1');
-    return NextResponse.redirect(loginUrl);
-  }
-
   return NextResponse.next();
 }
-
-export const config = {
-  matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
-};
+export const config={matcher:['/((?!_next/static|_next/image|favicon.ico).*)']};
