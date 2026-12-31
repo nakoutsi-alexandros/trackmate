@@ -1,76 +1,33 @@
-// pages/api/auth/login.js
-// Έλεγχος credentials και δημιουργία session cookie
-
-import { getUsers } from '../../../lib/sheets';
-import { setAuthCookie } from '../../../lib/auth';
-import { pilotLogin } from '../../../lib/outlookPilotLogin.mjs';
-
-export default async function handler(req, res) {
-  if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method not allowed' });
-  }
-
-  try {
-    const { username, password } = req.body;
-
-    if (!username || !password) {
-      return res.status(400).json({ error: 'Συμπληρώστε username και password' });
-    }
-
-    // A protected, explicitly enabled test Preview has its own secret-backed login.
-    // Never use live credentials or the Users sheet in this mode.
-    const pilot = pilotLogin(process.env, username, password);
-    if (pilot) {
-      if (!pilot.user) return res.status(pilot.status).json({ error: pilot.error });
-      const user = pilot.user;
-      setAuthCookie(res, user.username, user.fullName, user.role);
-      return res.status(200).json({ success: true, user, redirect: '/outlook-pilot' });
-    }
-
-    // Dev bypass — only in development, no Google Sheets needed
-    if (process.env.NODE_ENV === 'development' && username === 'dev' && password === 'dev') {
-      setAuthCookie(res, 'dev', 'Dev User', 'admin');
-      return res.status(200).json({ success: true, user: { username: 'dev', fullName: 'Dev User', role: 'admin' } });
-    }
-
-    // Φέρνουμε όλους τους users από το Sheet
-    const users = await getUsers();
-
-    // Βρίσκουμε τον χρήστη (case-insensitive username)
-    const user = users.find(
-      (u) => u.username.toLowerCase() === username.toLowerCase().trim()
-    );
-
-    if (!user) {
-      return res.status(401).json({ error: 'Λάθος username ή password' });
-    }
-
-    // Έλεγχος αν είναι ενεργός
-    const activeStr = (user.active || '').toString().toLowerCase().trim();
-    const isActive = activeStr === 'true' || activeStr === 'yes' || activeStr === '1' || activeStr === 'ναι';
-    if (!isActive) {
-      return res.status(403).json({ error: 'Ο λογαριασμός είναι ανενεργός' });
-    }
-
-    // Έλεγχος password (plain text comparison)
-    if (user.password !== password) {
-      return res.status(401).json({ error: 'Λάθος username ή password' });
-    }
-
-    // Επιτυχία - φτιάχνουμε cookie
-    const role = (user.role || 'admin').toLowerCase().trim();
-    setAuthCookie(res, user.username, user.fullName || user.username, role);
-
-    return res.status(200).json({
-      success: true,
-      user: {
-        username: user.username,
-        fullName: user.fullName || user.username,
-        role,
-      },
-    });
-  } catch (err) {
-    console.error('Login error:', err);
-    return res.status(500).json({ error: 'Σφάλμα διακομιστή' });
+import {getUsers} from '../../../lib/sheets';
+import {setAuthCookie,credentialVersion} from '../../../lib/auth';
+import {pilotLogin} from '../../../lib/outlookPilotLogin.mjs';
+import {authenticateAccount,findAccount,demoLogin,validUsername} from '../../../lib/authAccounts.mjs';
+import {validPassword} from '../../../lib/authPassword.mjs';
+import {sessionSecret} from '../../../lib/authSession.mjs';
+const error=(res,status,message)=>res.status(status).json({error:message});
+function loggedIn(res,user,credential,redirect){
+  setAuthCookie(res,user.username,user.fullName,user.role,credentialVersion(user.username,credential));
+  return res.status(200).json({success:true,user,...(redirect?{redirect}:{})});
+}
+export default async function handler(req,res){
+  res.setHeader('Cache-Control','private, no-store');
+  if(req.method!=='POST')return error(res,405,'Method not allowed');
+  if(!sessionSecret(process.env))return error(res,503,'Λείπει η ρύθμιση ασφαλούς σύνδεσης.');
+  try{
+    const {username,password}=req.body||{};
+    if(!validUsername(username)||!validPassword(password))return error(res,400,'Συμπληρώστε έγκυρο username και password');
+    // Demo request fails closed, never falls through to production credentials.
+    const demo=await demoLogin(process.env,username,password);
+    if(demo)return demo.user?loggedIn(res,demo.user,process.env.REDESIGN_DEMO_PASSWORD_HASH):error(res,demo.status,demo.error);
+    const pilot=pilotLogin(process.env,username,password);
+    if(pilot)return pilot.user?loggedIn(res,pilot.user,process.env.OUTLOOK_PILOT_ADMIN_PASSWORD,'/outlook-pilot'):error(res,pilot.status,pilot.error);
+    if(process.env.NODE_ENV==='development'&&!process.env.VERCEL_ENV&&process.env.TRACKMATE_LOCAL_DEV_AUTH==='true'&&username==='dev'&&password==='dev')return loggedIn(res,{username:'dev',fullName:'Dev User',role:'admin'},'local-dev-only');
+    const accounts=await getUsers();
+    const user=await authenticateAccount(accounts,username,password);
+    if(!user)return error(res,401,'Λάθος username ή password');
+    return loggedIn(res,user,findAccount(accounts,username).password);
+  }catch{
+    // Do not log request bodies, passwords, user rows or provider errors.
+    console.error('Authentication service failed');return error(res,500,'Σφάλμα διακομιστή');
   }
 }
