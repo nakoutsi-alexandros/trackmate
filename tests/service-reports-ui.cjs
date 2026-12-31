@@ -42,11 +42,26 @@ const token=role=>{const p=Buffer.from(JSON.stringify(user(role))).toString('bas
    await layout.getByRole('button',{name:'Έλεγχος στοιχείων και υπογραφές →'}).click();await layout.getByRole('alert').waitFor();
    await layout.getByPlaceholder('Κατάστημα, serial ή αριθμός ticket').fill('TEST-001');await layout.getByRole('button',{name:/Ticket TEST-001/}).click();
    assert.equal(await layout.getByLabel('Επωνυμία / κατάστημα *',{exact:true}).inputValue(),'Δοκιμαστικό κατάστημα');
-   await layout.getByLabel('Έναρξη εργασίας *',{exact:true}).fill('10:00');await layout.getByLabel('Λήξη εργασίας *',{exact:true}).fill('11:00');
+   // Explicit picker button invokes the native control, manual mode keeps plain text entry.
+   const date=layout.getByLabel('Ημερομηνία *',{exact:true}),start=layout.getByLabel('Έναρξη εργασίας *',{exact:true}),end=layout.getByLabel('Λήξη εργασίας *',{exact:true});
+   for(const [field,name,type] of [[date,'Ημερομηνία','date'],[start,'Έναρξη εργασίας','time'],[end,'Λήξη εργασίας','time']]){
+     assert.equal(await field.getAttribute('type'),type);
+     await field.evaluate(el=>{el.showPicker=()=>{el.dataset.pickerOpened='true';};});
+     await layout.getByRole('button',{name:(type==='date'?'Άνοιγμα ημερολογίου: ':'Άνοιγμα ρολογιού: ')+name,exact:true}).click();
+     assert.equal(await field.getAttribute('data-picker-opened'),'true');
+   }
+   await date.fill('2026-12-30');await start.fill('10:00');await end.fill('11:00');
+   await layout.getByRole('button',{name:'Πληκτρολόγηση: Ημερομηνία',exact:true}).click();
+   assert.equal(await date.inputValue(),'30/12/2026');await date.fill('31/12/2026');
+   await layout.getByRole('button',{name:'Επιλογή: Ημερομηνία',exact:true}).click();assert.equal(await date.inputValue(),'2026-12-31');
+   await layout.getByRole('button',{name:'Πληκτρολόγηση: Έναρξη εργασίας',exact:true}).click();await start.fill('9:30');
+   await layout.getByRole('button',{name:'Επιλογή: Έναρξη εργασίας',exact:true}).click();assert.equal(await start.inputValue(),'09:30');
+   await layout.getByRole('button',{name:'Πληκτρολόγηση: Λήξη εργασίας',exact:true}).click();await end.fill('11:05');
+   await layout.getByRole('button',{name:'Πληκτρολόγηση: Ημερομηνία',exact:true}).click();await date.fill('31/12/2026');
    await layout.getByLabel('Είδος εργασιών / τι έγινε *',{exact:true}).fill('Δοκιμαστική επισκευή');
    await layout.getByRole('button',{name:'+ Προσθήκη γραμμής'}).click();await layout.getByLabel('Περιγραφή',{exact:true}).fill('Δοκιμαστικό ανταλλακτικό');await layout.getByLabel('Τιμή (€)',{exact:true}).fill('15');
    if(process.env.REPORTS_UI_SCREENSHOTS){await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:process.env.REPORTS_UI_SCREENSHOTS+(mobile?'/mobile-form.png':'/desktop-form.png')});}
-   await layout.getByRole('button',{name:'Έλεγχος στοιχείων και υπογραφές →'}).click();await layout.getByText('Έλεγχος πριν την υπογραφή',{exact:true}).waitFor();await layout.getByLabel('Ονοματεπώνυμο πελάτη *',{exact:true}).fill('Δοκιμαστικός πελάτης');
+   await layout.getByRole('button',{name:'Έλεγχος στοιχείων και υπογραφές →'}).click();await layout.getByText('Έλεγχος πριν την υπογραφή',{exact:true}).waitFor();assert(await layout.getByText('2026-12-31',{exact:true}).isVisible());assert(await layout.getByText('09:30',{exact:true}).isVisible());assert(await layout.getByText('11:05',{exact:true}).isVisible());await layout.getByLabel('Ονοματεπώνυμο πελάτη *',{exact:true}).fill('Δοκιμαστικός πελάτης');
    const a=layout.getByRole('img',{name:'Υπογραφή για την εταιρεία'}),b=layout.getByRole('img',{name:'Υπογραφή πελάτη'});
    await draw(page,a,mobile);await draw(page,b,mobile);
    assert.equal(await a.locator('polyline').count(),1);assert.equal(await b.locator('polyline').count(),1);
