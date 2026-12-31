@@ -1,0 +1,23 @@
+// Run ONLY on the local isolated redesign fixture server with the generated fixture environment sourced.
+import assert from 'node:assert/strict';
+import {createHmac} from 'node:crypto';
+const base=process.env.REDESIGN_SMOKE_ORIGIN||'http://127.0.0.1:3495';
+const url=new URL(base);assert.equal(url.hostname,'127.0.0.1');assert.equal(url.protocol,'http:');
+assert.equal(process.env.TRACKMATE_REDESIGN_LOCAL_DEMO,'true');assert.equal(process.env.TRACKMATE_REDESIGN_DEMO,'true');assert(process.env.DEMO_PASSWORD);assert(process.env.COOKIE_SECRET);
+const call=async(path,status,opts={})=>{const res=await fetch(base+path,{redirect:'manual',...opts});assert.equal(res.status,status,path);return res;};
+const login=(username,password)=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password})});
+await call('/api/auth/me',401);
+await call('/api/auth/login',401,login(process.env.REDESIGN_DEMO_USERNAME,'intentionally-wrong-fixture'));
+const logged=await call('/api/auth/login',200,login(process.env.REDESIGN_DEMO_USERNAME,process.env.DEMO_PASSWORD));
+const authBody=await logged.json();assert.equal(authBody.user.username,process.env.REDESIGN_DEMO_USERNAME);assert.equal(authBody.user.role,'admin');assert(!('credentialVersion' in authBody.user));
+const setCookie=logged.headers.get('set-cookie');assert.match(setCookie,/HttpOnly/i);assert.match(setCookie,/SameSite=Lax/i);assert.match(setCookie,/Secure/i);
+const cookie=setCookie.split(';')[0],opts={headers:{cookie}};
+const me=await call('/api/auth/me',200,opts);assert.deepEqual((await me.json()).user,authBody.user);assert(!('credentialVersion' in authBody.user));
+const gate=await call('/api/redesign-demo/status',200,opts);assert.match(gate.headers.get('cache-control')||'',/no-store/i);
+for(const path of ['/api/inventory','/api/tickets','/api/service-reports','/api/outlook-live','/api/outlook-live/run','/api/outlook-pilot/run','/api/tickets/request','/api/tickets/inbound','/api/scan'])await call(path,403,opts);
+const old=JSON.parse(Buffer.from(cookie.split('=')[1].split('.')[0],'base64url').toString('utf8'));old.exp=Math.floor(Date.now()/1000)-1;old.iat=old.exp-3600;
+const payload=Buffer.from(JSON.stringify(old)).toString('base64url'),sig=createHmac('sha256',process.env.COOKIE_SECRET).update(payload).digest('base64url');
+await call('/api/redesign-demo/status',401,{headers:{cookie:`trackmate_session=${payload}.${sig}`}});
+await call('/api/redesign-demo/status',401,{headers:{cookie:cookie+'x'}});
+const logout=await call('/api/auth/logout',200,{method:'POST',headers:{cookie}});assert.match(logout.headers.get('set-cookie'),/Max-Age=0/);
+console.log('PASS: independent demo login, renewal, signed expiry/forgery denial, logout, and all provider API routes blocked.');

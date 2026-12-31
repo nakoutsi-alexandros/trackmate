@@ -1,0 +1,17 @@
+const {chromium}=require('playwright');const assert=require('node:assert/strict');
+const base=process.env.TRACKMATE_PREVIEW_TEST_BASE||'http://127.0.0.1:3492';
+assert(new URL(base).hostname==='127.0.0.1','Local fixture server only');
+assert(process.env.REDESIGN_DEMO_USERNAME&&process.env.DEMO_PASSWORD,'Explicit fixture credentials required');
+(async()=>{const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});try{
+for(const mobile of [false,true]){const context=await browser.newContext({viewport:mobile?{width:390,height:844}:{width:1400,height:900},isMobile:mobile,hasTouch:mobile,serviceWorkers:'block'});const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(String(e)));const layout=page.locator(mobile?'.mobile-layout':'.desktop-layout');
+await page.goto(base+'/login');await page.getByLabel('Όνομα χρήστη',{exact:true}).fill(process.env.REDESIGN_DEMO_USERNAME);await page.getByLabel('Κωδικός',{exact:true}).fill(process.env.DEMO_PASSWORD);await page.getByRole('button',{name:'Σύνδεση',exact:true}).click();await layout.locator('nav').getByRole('button',{name:/Tickets/}).click();
+const item=layout.locator('.tk-item').filter({hasText:'TEST-1001'});await item.click();const detail=layout.locator('.tk-detail:visible').first();await detail.getByRole('button',{name:'+ Νέο δελτίο',exact:true}).click();await layout.getByText('ΔΟΚΙΜΑΣΤΙΚΗ ΕΚΔΟΣΗ',{exact:true}).waitFor();
+assert.equal(await layout.getByLabel('Σχετικό ticket',{exact:true}).inputValue(),'TEST-1001');assert.equal(await layout.getByLabel('Σειριακός αριθμός',{exact:true}).inputValue(),'TEST-001');assert.match(await layout.getByLabel('Επωνυμία / κατάστημα *',{exact:true}).inputValue(),/TEST/);
+await layout.getByLabel('Είδος εργασιών / τι έγινε *',{exact:true}).fill('TEST εργασία πρόχειρου');await layout.getByRole('button',{name:'Αποθήκευση πρόχειρου',exact:true}).click();
+const draft=await page.evaluate(()=>JSON.parse(sessionStorage.getItem('trackmate:unsigned-service-report:v1')));assert.equal(draft.details.work,'TEST εργασία πρόχειρου');assert.equal(draft.details.signatures,undefined);
+await page.reload();await layout.getByRole('button',{name:'Επαναφορά πρόχειρου',exact:true}).click();assert.equal(await layout.getByLabel('Σχετικό ticket',{exact:true}).inputValue(),'TEST-1001');assert.equal(await layout.getByLabel('Είδος εργασιών / τι έγινε *',{exact:true}).inputValue(),'TEST εργασία πρόχειρου');
+await layout.getByRole('button',{name:'Διαγραφή πρόχειρου',exact:true}).click();assert.equal(await page.evaluate(()=>sessionStorage.getItem('trackmate:unsigned-service-report:v1')),null);
+// Save another explicit draft and log out, which must clear it in the same tab.
+await layout.getByRole('button',{name:'Αποθήκευση πρόχειρου',exact:true}).click();assert.ok(await page.evaluate(()=>sessionStorage.getItem('trackmate:unsigned-service-report:v1')));
+await layout.locator(mobile?'.btn-logout':'.sb-logout').click();await page.getByRole('button',{name:'Σύνδεση',exact:true}).waitFor();assert.equal(await page.evaluate(()=>sessionStorage.getItem('trackmate:unsigned-service-report:v1')),null);assert.deepEqual(errors,[]);await context.close();console.log((mobile?'Mobile':'Desktop')+' integrated report draft flow passed');}
+}finally{await browser.close()}})().catch(e=>{console.error(e.message);process.exit(1)});

@@ -3,7 +3,7 @@ const {chromium}=require('playwright');
 const {createHmac}=require('node:crypto');
 const base='http://127.0.0.1:3481';
 const user=role=>({username:'fixture',fullName:'Fixture Staff',role});
-const token=role=>{const p=Buffer.from(JSON.stringify(user(role))).toString('base64url');return p+'.'+createHmac('sha256','dev-only-insecure-secret-change-me').update(p).digest('base64url');};
+const token=role=>{const p=Buffer.from(JSON.stringify({...user(role),v:1,credentialVersion:'a'.repeat(43),iat:Math.floor(Date.now()/1000),exp:Math.floor(Date.now()/1000)+3600,maxExp:Math.floor(Date.now()/1000)+7200})).toString('base64url');return p+'.'+createHmac('sha256',process.env.COOKIE_SECRET||'fixture-redesign-cookie-secret-for-local-test-only').update(p).digest('base64url');};
 (async()=>{
  const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
  async function setup(role,viewport,touch=false){
@@ -60,6 +60,17 @@ const token=role=>{const p=Buffer.from(JSON.stringify(user(role))).toString('bas
    await layout.getByRole('button',{name:'Πληκτρολόγηση: Ημερομηνία',exact:true}).click();await date.fill('31/12/2026');
    await layout.getByLabel('Είδος εργασιών / τι έγινε *',{exact:true}).fill('Δοκιμαστική επισκευή');
    await layout.getByRole('button',{name:'+ Προσθήκη γραμμής'}).click();await layout.getByLabel('Περιγραφή',{exact:true}).fill('Δοκιμαστικό ανταλλακτικό');await layout.getByLabel('Τιμή (€)',{exact:true}).fill('15');
+   // Explicit temporary draft persists through a same-tab refresh, and signing fields are not serialized.
+   await layout.getByRole('button',{name:'Αποθήκευση πρόχειρου',exact:true}).click();
+   await layout.getByText('Τελευταία προσωρινή αποθήκευση:',{exact:false}).waitFor();
+   const draftRaw=await page.evaluate(()=>JSON.parse(sessionStorage.getItem('trackmate:unsigned-service-report:v1')));
+   assert.equal(draftRaw.details.customer,'Δοκιμαστικό κατάστημα');
+   for(const forbidden of ['signatures','signerCustomer','signerTechnician','confirmed','id','number'])assert.equal(draftRaw.details[forbidden],undefined);
+   await page.reload();await layout.getByRole('button',{name:'Επαναφορά πρόχειρου',exact:true}).waitFor();
+   await layout.getByRole('button',{name:'Επαναφορά πρόχειρου',exact:true}).click();
+   assert.equal(await layout.getByLabel('Επωνυμία / κατάστημα *',{exact:true}).inputValue(),'Δοκιμαστικό κατάστημα');
+   assert.equal(await layout.getByLabel('Είδος εργασιών / τι έγινε *',{exact:true}).inputValue(),'Δοκιμαστική επισκευή');
+   assert.equal(await layout.getByLabel('Περιγραφή',{exact:true}).inputValue(),'Δοκιμαστικό ανταλλακτικό');
    if(process.env.REPORTS_UI_SCREENSHOTS){await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:process.env.REPORTS_UI_SCREENSHOTS+(mobile?'/mobile-form.png':'/desktop-form.png')});}
    await layout.getByRole('button',{name:'Έλεγχος στοιχείων και υπογραφές →'}).click();await layout.getByText('Έλεγχος πριν την υπογραφή',{exact:true}).waitFor();assert(await layout.getByText('2026-12-31',{exact:true}).isVisible());assert(await layout.getByText('09:30',{exact:true}).isVisible());assert(await layout.getByText('11:05',{exact:true}).isVisible());const customerName=layout.getByLabel('Ονοματεπώνυμο πελάτη *',{exact:true}),techName=layout.getByLabel('Ονοματεπώνυμο για την εταιρεία *',{exact:true});await customerName.fill('');await techName.fill('');
    const a=layout.getByRole('img',{name:'Υπογραφή για την εταιρεία'}),b=layout.getByRole('img',{name:'Υπογραφή πελάτη'});
@@ -77,6 +88,7 @@ const token=role=>{const p=Buffer.from(JSON.stringify(user(role))).toString('bas
    await confirm.check();
    if(process.env.REPORTS_UI_SCREENSHOTS)await page.screenshot({path:process.env.REPORTS_UI_SCREENSHOTS+(mobile?'/mobile-sign.png':'/desktop-sign.png')});
    await layout.getByRole('button',{name:'Οριστική καταχώρηση δελτίου'}).click();await layout.getByText('Υπογεγραμμένο δελτίο',{exact:true}).waitFor();
+   assert.equal(await page.evaluate(()=>sessionStorage.getItem('trackmate:unsigned-service-report:v1')),null,'unsigned draft must be cleared on final submission');
    const popupPromise=page.waitForEvent('popup');await layout.getByRole('button',{name:'Εκτύπωση / PDF'}).click();const popup=await popupPromise;
    await popup.getByText('ΔΟΚΙΜΑΣΤΙΚΟ – ΟΧΙ ΓΙΑ ΧΡΗΣΗ ΠΕΛΑΤΗ').waitFor();assert(await popup.getByText('Δοκιμαστική επισκευή',{exact:true}).isVisible());
    if(process.env.REPORTS_UI_SCREENSHOTS&&!mobile){await popup.pdf({path:process.env.REPORTS_UI_SCREENSHOTS+'/report.pdf',format:'A4',printBackground:true});}
@@ -90,6 +102,6 @@ const token=role=>{const p=Buffer.from(JSON.stringify(user(role))).toString('bas
   assert.equal(viewer.calls.filter(x=>x==='/api/service-reports').length,0);
   assert.equal((await viewer.ctx.request.get(base+'/api/service-reports')).status(),403);
   const anonymous=await browser.newContext();assert.equal((await anonymous.request.get(base+'/api/service-reports')).status(),401);await anonymous.close();await viewer.ctx.close();
-  console.log('PASS desktop and mobile: demo isolation, validation, prefill, visit, parts, signatures (mouse + touch), finalized report, PDF, history search, no overflow, auth');
+  console.log('PASS desktop and mobile: demo isolation, validation, prefill, visit, parts, draft refresh/restore, signatures (mouse + touch), finalized report, PDF, history search, no overflow, auth');
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1)});

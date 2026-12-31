@@ -12,7 +12,7 @@ sample.records.push(...[
 ].map((r,i)=>({...r,key:String(i+3).repeat(64),from:'fixture@example.invalid',receivedAt:'2026-12-30T09:05:00Z',fields:{}})));
 sample.counts={review:1,ready:1,pending:1,created:1,linked:1,non_ticket:1};
 const user = role => ({username:'fixture',fullName:'Test User',role});
-const cookie = role => { const p=Buffer.from(JSON.stringify(user(role))).toString('base64url'); return p+'.'+createHmac('sha256','dev-only-insecure-secret-change-me').update(p).digest('base64url'); };
+const cookie = role => { const p=Buffer.from(JSON.stringify({...user(role),v:1,credentialVersion:'a'.repeat(43),iat:Math.floor(Date.now()/1000),exp:Math.floor(Date.now()/1000)+3600,maxExp:Math.floor(Date.now()/1000)+7200})).toString('base64url'); return p+'.'+createHmac('sha256',process.env.COOKIE_SECRET||'fixture-redesign-cookie-secret-for-local-test-only').update(p).digest('base64url'); };
 (async()=>{
  const browser=await chromium.launch({headless:true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ? {executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE} : {})});
  async function setup(role,viewport){
@@ -71,8 +71,12 @@ const cookie = role => { const p=Buffer.from(JSON.stringify(user(role))).toStrin
   await pending.click();
   await layout.getByText('Δοκιμή πλήρους αίτησης',{exact:true}).waitFor();
   assert.equal(await layout.locator('.outlook-record').count(),3);
+  assert.equal(await layout.getByRole('button',{name:/Έλεγχος νέων email/}).count(),0,'technical control leaked into queue');
+  await layout.getByRole('button',{name:'Ρυθμίσεις Outlook',exact:true}).click();
+  await p.waitForURL('**/?tab=settings');
   await layout.getByRole('button',{name:/Έλεγχος νέων email/}).click(); await p.waitForTimeout(300);
   assert.equal(d.calls.filter(x=>x[1]==='/api/outlook-live'&&x[0]==='POST').length,1);
+  await p.goto(base+'/?tab=outlook'); await layout.getByText('Συνδεδεμένο',{exact:true}).waitFor();
   if (process.env.OUTLOOK_UI_SCREENSHOTS) await p.screenshot({path:process.env.OUTLOOK_UI_SCREENSHOTS+'/outlook-dark.png'});
   await layout.locator('.sb-dark-btn').click(); await p.waitForTimeout(200);
   assert(await layout.evaluate(el=>el.classList.contains('light')));
@@ -114,7 +118,7 @@ const cookie = role => { const p=Buffer.from(JSON.stringify(user(role))).toStrin
   assert.equal(await v.page.getByRole('button',{name:/Εισερχόμενα Outlook/}).count(),0);
   assert.equal(v.calls.filter(x=>x[1]==='/api/outlook-live').length,0);
   assert.equal(v.errors.length,0,v.errors.join('\n'));
-  console.log('PASS desktop/mobile, theme, one status read, no inventory on deep links, two grouped tabs, counts, history recovery actions, single sync, error preservation, Tickets return, pending badge counts/zero/focus/mobile, viewer guard');
+  console.log('PASS desktop/mobile, theme, one status read, no inventory on deep links, two grouped tabs, counts, history recovery actions, compact queue, settings-only sync, error preservation, Tickets return, pending badge counts/zero/focus/mobile, viewer guard');
   await v.ctx.close();
  } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1)});
