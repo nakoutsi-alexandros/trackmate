@@ -1,7 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import Head from 'next/head';
 import { useRouter } from 'next/router';
-import OutlookLivePanel, { useOutlookLive } from '../components/OutlookLivePanel';
+import OutlookLivePanel, { useOutlookLive, useOutlookBadge } from '../components/OutlookLivePanel';
 
 
 
@@ -270,6 +270,7 @@ export default function Home() {
   const outlookAllowed = process.env.NEXT_PUBLIC_OUTLOOK_LIVE_ENABLED === 'true'
     ? (currentUser ? currentUser.role === 'admin' : null) : false;
   const outlook = useOutlookLive(tab === 'outlook' && outlookAllowed === true);
+  const outlookWaiting = useOutlookBadge(tab === 'tickets' && outlookAllowed === true);
   const [step, setStep] = useState(1);
   const [imagePreview, setImagePreview] = useState(null);
   const [imageBase64, setImageBase64] = useState(null);
@@ -3893,7 +3894,9 @@ ${table}
                 <div className="tk-subtitle">Αιτήματα από τις φόρμες των καταστημάτων</div>
               </div>
               <div className="tk-header-actions">
-                {outlookAllowed && <button type="button" className="tk-btn" onClick={()=>handleTabClick('outlook')}>✉️ Εισερχόμενα Outlook</button>}
+                {outlookAllowed && <button type="button" className="tk-btn" onClick={()=>handleTabClick('outlook')}>✉️ Εισερχόμενα Outlook
+                  {outlookWaiting > 0 && <span className="outlook-waiting-badge" title={outlookWaiting + ' εκκρεμή email'} aria-label={outlookWaiting + ' εκκρεμή email'}>{outlookWaiting}</span>}
+                </button>}
                 {process.env.NEXT_PUBLIC_OUTLOOK_PILOT_ENABLED === 'true' && currentUser?.role === 'admin' && <a className="tk-btn" href="/outlook-pilot">Σύνδεση με Outlook (TEST)</a>}
                 <button className="tk-btn" onClick={copyFormLink} title="Το link της φόρμας αιτήματος για τα καταστήματα">{formLinkState === 'copied' ? '✓ Αντιγράφηκε' : formLinkState === 'error' ? '⚠️ Σφάλμα' : '🔗 Link φόρμας'}</button>
                 <button className="tk-btn" onClick={loadTickets} disabled={loadingTickets}>{loadingTickets ? 'Φόρτωση…' : '↻ Ανανέωση'}</button>
@@ -6120,6 +6123,7 @@ ${table}
         .outlook-queue-heading { margin: 0 0 12px; }
         .outlook-queue-heading h2 { font-size: 16px; font-weight: 800; color: var(--t1); }
         .outlook-queue-heading p { font-size: 12px; margin-top: 4px; color: var(--t3); line-height: 1.5; }
+        .outlook-waiting-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 999px; background: #b91c1c; color: #fff; font-size: 11px; font-weight: 700; line-height: 1; }
         .outlook-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
         .outlook-stats .tk-stat:disabled { cursor: default; opacity: .7; transform: none; }
         .outlook-records { display: grid; gap: 10px; }

@@ -80,6 +80,48 @@ export function useOutlookLive(active) {
   return { data, error, busy, filter, setFilter, load, action };
 }
 
+// Read only the queue totals while the Tickets view is visible. This does
+// not poll Microsoft Graph or create tickets. The scheduler still owns sync.
+export function useOutlookBadge(active) {
+  const [count, setCount] = useState(null);
+  useEffect(() => {
+    setCount(null);
+    if (!active) return;
+    let controller = null;
+    let stopped = false;
+    const refresh = async () => {
+      if (stopped || controller || document.visibilityState === 'hidden') return;
+      controller = new AbortController();
+      try {
+        const response = await fetch('/api/outlook-live?summary=1', {
+          cache: 'no-store', signal: controller.signal,
+        });
+        if (!response.ok) throw Error();
+        const {counts} = await response.json();
+        if (!counts || typeof counts !== 'object') throw Error();
+        const pending = ['review', 'ready', 'pending'].reduce((sum, state) =>
+          sum + (Number.isSafeInteger(counts[state]) && counts[state] > 0 ? counts[state] : 0), 0);
+        if (!stopped) setCount(pending);
+      } catch {
+        // Keep the last known total through transient failures; a later
+        // successful read will update it.
+      } finally { controller = null; }
+    };
+    refresh();
+    const timer = setInterval(refresh, 120_000);
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      stopped = true;
+      controller?.abort();
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [active]);
+  return active ? count : null;
+}
+
 export default function OutlookLivePanel({ model, onBack, callbackError, authorized }) {
   const { data, error, busy, filter, setFilter, load, action } = model;
   const records = data?.records?.filter(r => r.state === filter) || [];

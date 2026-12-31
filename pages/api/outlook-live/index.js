@@ -4,7 +4,7 @@ export default async function handler(req,res){
   noStore(res);
   try{
     const c=liveConfig();requireLiveAdmin(req,c);
-    if(req.method==='GET')return res.status(200).json(await new IntakeStore(c).status());
+    if(req.method==='GET')return res.status(200).json(await new IntakeStore(c).status({summary:req.query.summary==='1'}));
     if(req.method!=='POST')return res.status(405).end();
     requireLiveOrigin(req,c);
     if(req.body?.action==='sync')return res.status(200).json(await syncLive(c));
