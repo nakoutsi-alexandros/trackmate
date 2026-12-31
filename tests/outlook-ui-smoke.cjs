@@ -10,7 +10,7 @@ const cookie = role => { const p=Buffer.from(JSON.stringify(user(role))).toStrin
  const browser=await chromium.launch({headless:true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ? {executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE} : {})});
  async function setup(role,viewport){
   const ctx=await browser.newContext({viewport,serviceWorkers:'block'}); await ctx.addCookies([{name:'trackmate_session',value:cookie(role),url:base}]);
-  const page=await ctx.newPage(); const calls=[]; const errors=[]; let statusFail=false;
+  const page=await ctx.newPage(); const calls=[]; const errors=[]; let statusFail=false; let summaryCounts={review:2,ready:1,pending:1,created:9,linked:8,non_ticket:12};
   page.on('pageerror',e=>errors.push(String(e)));
   await page.route('**/*',async route=>{
    const req=route.request(),u=new URL(req.url());
@@ -21,6 +21,7 @@ const cookie = role => { const p=Buffer.from(JSON.stringify(user(role))).toStrin
    if(u.pathname==='/api/auth/me')return res({user:user(role)});
    if(u.pathname==='/api/outlook-live'){
     if(req.method()==='POST')return res({success:true});
+    if(u.searchParams.get('summary')==='1')return res({counts:summaryCounts});
     if(statusFail)return route.fulfill({status:503,json:{code:'storage_error'}});
     return res(sample);
    }
@@ -30,7 +31,7 @@ const cookie = role => { const p=Buffer.from(JSON.stringify(user(role))).toStrin
    if(u.pathname==='/api/version')return res({version:'fixture'});
    return res({});
   });
-  return {ctx,page,calls,errors,fail:()=>statusFail=true};
+  return {ctx,page,calls,errors,fail:()=>statusFail=true, setCounts:counts=>summaryCounts=counts};
  }
  try {
   const d=await setup('admin',{width:1440,height:900});
@@ -53,7 +54,15 @@ const cookie = role => { const p=Buffer.from(JSON.stringify(user(role))).toStrin
   assert(await layout.getByText('Δοκιμή πλήρους αίτησης',{exact:true}).isVisible(),'last successful queue lost');
   await layout.getByRole('button',{name:'← Tickets',exact:true}).click(); await p.waitForURL('**/?tab=tickets');
   await layout.getByText('Fixture ticket',{exact:false}).first().waitFor();
-  assert(await layout.getByRole('button',{name:/Εισερχόμενα Outlook/}).isVisible());
+  const inboxButton=layout.getByRole('button',{name:/Εισερχόμενα Outlook/});
+  await inboxButton.locator('.outlook-waiting-badge').getByText('4',{exact:true}).waitFor();
+  assert.equal(d.calls.filter(x=>x[1]==='/api/outlook-live'&&x[0]==='POST').length,1,'badge must not sync');
+  d.setCounts({created:10,linked:8,non_ticket:12});
+  await p.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await inboxButton.locator('.outlook-waiting-badge').waitFor({state:'hidden'});
+  d.setCounts({review:1});
+  await p.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await inboxButton.locator('.outlook-waiting-badge').getByText('1',{exact:true}).waitFor();
   assert.equal(d.errors.length,0,d.errors.join('\n'));
   await d.ctx.close();
   const m=await setup('admin',{width:390,height:844}); const ml=m.page.locator('.mobile-layout');
@@ -62,12 +71,18 @@ const cookie = role => { const p=Buffer.from(JSON.stringify(user(role))).toStrin
   assert(await ml.locator('.mob-nav-btn.active').innerText().then(x=>x.includes('Tickets')));
   assert(await m.page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth+1),'mobile horizontal page overflow');
   if (process.env.OUTLOOK_UI_SCREENSHOTS) await m.page.screenshot({path:process.env.OUTLOOK_UI_SCREENSHOTS+'/outlook-mobile.png'});
+  await ml.getByRole('button',{name:'← Tickets',exact:true}).click();
+  await ml.getByRole('button',{name:/Εισερχόμενα Outlook/}).locator('.outlook-waiting-badge').getByText('4',{exact:true}).waitFor();
+  assert(await m.page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth+1),'mobile badge layout overflow');
   assert.equal(m.errors.length,0,m.errors.join('\n')); await m.ctx.close();
   const v=await setup('viewer',{width:1440,height:900});
   await v.page.goto(base+'/?tab=outlook'); await v.page.locator('.desktop-layout').getByText(/Η πρόσβαση στο Outlook είναι διαθέσιμη/).waitFor();
+  await v.page.goto(base+'/?tab=tickets');
+  await v.page.locator('.desktop-layout').getByText('Fixture ticket',{exact:false}).first().waitFor();
+  assert.equal(await v.page.getByRole('button',{name:/Εισερχόμενα Outlook/}).count(),0);
   assert.equal(v.calls.filter(x=>x[1]==='/api/outlook-live').length,0);
   assert.equal(v.errors.length,0,v.errors.join('\n'));
-  console.log('PASS desktop/mobile, theme, one status read, no inventory on deep links, filter, single sync, error preservation, Tickets return, viewer guard');
+  console.log('PASS desktop/mobile, theme, one status read, no inventory on deep links, filter, single sync, error preservation, Tickets return, pending badge counts/zero/focus/mobile, viewer guard');
   await v.ctx.close();
  } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1)});
