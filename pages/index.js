@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import Head from 'next/head';
 import { useRouter } from 'next/router';
 import OutlookLivePanel, { useOutlookLive, useOutlookBadge } from '../components/OutlookLivePanel';
+import ServiceReportsPanel, { useServiceReports, REPORTS_VISIBLE } from '../components/ServiceReportsPanel';
 
 
 
@@ -84,7 +85,7 @@ const STORE_CHAINS = [
 // Width of the swipe-reveal action tray in px (module-level so it's never recreated)
 const SWIPE_W = 200;
 
-const TAB_IDS = ['home', 'scan', 'inventory', 'warehouse', 'history', 'tickets', 'outlook', 'settings'];
+const TAB_IDS = ['home', 'scan', 'inventory', 'warehouse', 'history', 'tickets', 'outlook', 'settings', ...(REPORTS_VISIBLE ? ['service-reports'] : [])];
 const INVENTORY_CACHE_KEY = 'trackmate_inventory_cache_v1';
 const MACHINE_CATEGORIES = ['CashDro', "McDonald's"];
 
@@ -271,6 +272,7 @@ export default function Home() {
     ? (currentUser ? currentUser.role === 'admin' : null) : false;
   const outlook = useOutlookLive(tab === 'outlook' && outlookAllowed === true);
   const outlookWaiting = useOutlookBadge(tab === 'tickets' && outlookAllowed === true);
+  const serviceReports = useServiceReports(tab === 'service-reports' && REPORTS_VISIBLE, currentUser);
   const [step, setStep] = useState(1);
   const [imagePreview, setImagePreview] = useState(null);
   const [imageBase64, setImageBase64] = useState(null);
@@ -652,7 +654,7 @@ export default function Home() {
       .then(data => { if (data) setCurrentUser(data.user); })
       .catch(() => {});
 
-    if (new URLSearchParams(window.location.search).get('tab') !== 'outlook') loadMainInitial();
+    if (!['outlook','service-reports'].includes(new URLSearchParams(window.location.search).get('tab'))) loadMainInitial();
 
     // Καταχώρηση Service Worker για αυτόματο update
     if ('serviceWorker' in navigator) {
@@ -2055,7 +2057,7 @@ ${table}
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
     const busy = !!(partModalItem || logLinkModalItem || deleteConfirmItem || submitting ||
       editingTicketId || ticketDeleteConfirm || editingNote || editingStore || editingDate ||
-      openActionMenu || swipedItem || pullRefreshing || tab === 'scan' || tab === 'settings');
+      openActionMenu || swipedItem || pullRefreshing || tab === 'scan' || tab === 'settings' || tab === 'service-reports');
     const now = Date.now();
     const due = (key, ms) => force || !st.last[key] || now - st.last[key] >= ms;
     const mark = (key) => { st.last[key] = now; };
@@ -2084,7 +2086,7 @@ ${table}
         } catch (e) {}
       }
 
-      if (busy || tab === 'outlook') return;
+      if (busy || tab === 'outlook' || (tab === 'service-reports' && serviceReports.mode !== 'stored')) return;
 
       const jobs = [];
       if (tab === 'home' || tab === 'inventory' || tab === 'warehouse') {
@@ -2130,6 +2132,10 @@ ${table}
     };
   }, []);
 
+  useEffect(() => {
+    if (tab === 'service-reports' && serviceReports.mode === 'stored') { loadMainInitial(); loadTickets(); }
+  }, [tab, serviceReports.mode]);
+
   const handleTabClick = (t) => {
     setOpenActionMenu(null);
     setTab(t);
@@ -2139,7 +2145,7 @@ ${table}
       loadLogLinks();
     }
     if (t === 'settings') { loadStores(); loadTrash(); }
-    if (t === 'tickets') loadTickets();
+    if (t === 'tickets' || (t === 'service-reports' && serviceReports.mode === 'stored')) loadTickets();
     if (t === 'home') { loadAllMovements(); loadTickets(); }
     router.push(
       { pathname: router.pathname, query: t === 'home' ? {} : { tab: t } },
@@ -2147,6 +2153,10 @@ ${table}
       { shallow: true }
     );
   };
+
+  useEffect(() => {
+    if (tab === 'service-reports') document.querySelector('.mob-nav-btn.active')?.scrollIntoView({block:'nearest',inline:'nearest'});
+  }, [tab]);
 
   const historyHref = (serial) => `/?tab=history&serial=${encodeURIComponent(serial || '')}`;
 
@@ -2290,7 +2300,7 @@ ${table}
     const nextTab = TAB_IDS.includes(queryTab) ? queryTab : 'home';
 
     if (nextTab !== tab) setTab(nextTab);
-    if (nextTab !== 'outlook') loadMainInitial();
+    if (!['outlook','service-reports'].includes(nextTab)) loadMainInitial();
     if (nextTab === 'home' || nextTab === 'inventory' || nextTab === 'warehouse') {
       loadInventory();
       loadParts();
@@ -2301,6 +2311,7 @@ ${table}
     }
     if (nextTab === 'settings') { loadStores(); loadTrash(); }
     if (nextTab === 'home') { loadAllMovements(); loadTickets(); }
+
     if (nextTab === 'tickets') {
       loadTickets();
       // Link από την ειδοποίηση email: ανοίγει κατευθείαν το συγκεκριμένο ticket
@@ -2567,6 +2578,7 @@ ${table}
         <div className="error-banner">⚠️ {historyError}</div>
       )}
 
+      {tab === 'service-reports' && REPORTS_VISIBLE && <ServiceReportsPanel model={serviceReports} tickets={tickets} inventory={inventory} stores={storeDetailsList.length ? storeDetailsList : storesList.map(name=>({name}))} />}
       {tab === 'outlook' && (
         <OutlookLivePanel model={outlook} authorized={outlookAllowed}
           onBack={()=>handleTabClick('tickets')} callbackError={router.query.error} />
@@ -4133,6 +4145,7 @@ ${table}
               <span className="sb-label">Tickets</span>
               {openTicketsCount > 0 && <span className="sb-badge">{openTicketsCount}</span>}
             </button>
+            {REPORTS_VISIBLE && !isViewer && <button className={`sb-item ${tab==='service-reports'?'active':''}`} onClick={()=>handleTabClick('service-reports')} data-tip="Δελτία εξυπηρέτησης" aria-label="Δελτία εξυπηρέτησης"><span className="sb-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/></svg></span><span className="sb-label">Δελτία εξυπηρέτησης</span></button>}
             <div className="sb-section" style={{marginTop:'12px'}}>Διαχείριση</div>
             <button className={`sb-item ${tab==='settings'?'active':''}`} onClick={()=>handleTabClick('settings')} data-tip="Ρυθμίσεις" aria-label="Ρυθμίσεις">
               <span className="sb-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg></span>
@@ -4162,7 +4175,7 @@ ${table}
         <div className="desktop-main">
           <div className="desktop-header">
             <div className="desktop-title">
-              {tab==='home'?'Αρχική':tab==='scan'?'Scan':tab==='inventory'?'Κινήσεις':tab==='warehouse'?'Αποθήκη':tab==='history'?'Ιστορικό':tab==='tickets'?'Tickets':tab==='outlook'?'Εισερχόμενα Outlook':'Ρυθμίσεις'}
+              {tab==='home'?'Αρχική':tab==='scan'?'Scan':tab==='inventory'?'Κινήσεις':tab==='warehouse'?'Αποθήκη':tab==='history'?'Ιστορικό':tab==='tickets'?'Tickets':tab==='outlook'?'Εισερχόμενα Outlook':tab==='service-reports'?'Δελτία εξυπηρέτησης':'Ρυθμίσεις'}
             </div>
             {(tab==='inventory' || tab==='warehouse') && (
               <div className="desktop-header-actions">
@@ -4232,6 +4245,7 @@ ${table}
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 8l9 6 9-6"/><rect x="3" y="5" width="18" height="14" rx="2"/></svg>
               <span>Tickets</span>
             </button>
+            {REPORTS_VISIBLE && !isViewer && <button className={`mob-nav-btn ${tab==='service-reports'?'active':''}`} onClick={()=>handleTabClick('service-reports')} aria-label="Δελτία εξυπηρέτησης"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/></svg><span>Δελτία</span></button>}
             <button className={`mob-nav-btn ${tab==='settings'?'active':''}`} onClick={()=>handleTabClick('settings')}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
               <span>Ρυθμίσεις</span>
