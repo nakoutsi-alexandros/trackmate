@@ -61,11 +61,20 @@ const token=role=>{const p=Buffer.from(JSON.stringify(user(role))).toString('bas
    await layout.getByLabel('Είδος εργασιών / τι έγινε *',{exact:true}).fill('Δοκιμαστική επισκευή');
    await layout.getByRole('button',{name:'+ Προσθήκη γραμμής'}).click();await layout.getByLabel('Περιγραφή',{exact:true}).fill('Δοκιμαστικό ανταλλακτικό');await layout.getByLabel('Τιμή (€)',{exact:true}).fill('15');
    if(process.env.REPORTS_UI_SCREENSHOTS){await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:process.env.REPORTS_UI_SCREENSHOTS+(mobile?'/mobile-form.png':'/desktop-form.png')});}
-   await layout.getByRole('button',{name:'Έλεγχος στοιχείων και υπογραφές →'}).click();await layout.getByText('Έλεγχος πριν την υπογραφή',{exact:true}).waitFor();assert(await layout.getByText('2026-12-31',{exact:true}).isVisible());assert(await layout.getByText('09:30',{exact:true}).isVisible());assert(await layout.getByText('11:05',{exact:true}).isVisible());await layout.getByLabel('Ονοματεπώνυμο πελάτη *',{exact:true}).fill('Δοκιμαστικός πελάτης');
+   await layout.getByRole('button',{name:'Έλεγχος στοιχείων και υπογραφές →'}).click();await layout.getByText('Έλεγχος πριν την υπογραφή',{exact:true}).waitFor();assert(await layout.getByText('2026-12-31',{exact:true}).isVisible());assert(await layout.getByText('09:30',{exact:true}).isVisible());assert(await layout.getByText('11:05',{exact:true}).isVisible());const customerName=layout.getByLabel('Ονοματεπώνυμο πελάτη *',{exact:true}),techName=layout.getByLabel('Ονοματεπώνυμο για την εταιρεία *',{exact:true});await customerName.fill('');await techName.fill('');
    const a=layout.getByRole('img',{name:'Υπογραφή για την εταιρεία'}),b=layout.getByRole('img',{name:'Υπογραφή πελάτη'});
    await draw(page,a,mobile);await draw(page,b,mobile);
    assert.equal(await a.locator('polyline').count(),1);assert.equal(await b.locator('polyline').count(),1);
-   await layout.getByRole('checkbox').check();
+   // Sign first, then type both names. Signatures must persist while filling/correcting names.
+   await customerName.pressSequentially('Test Customer');await techName.pressSequentially('Test Technician');
+   assert.equal(await a.locator('polyline').count(),1);assert.equal(await b.locator('polyline').count(),1);
+   const confirm=layout.getByRole('checkbox');await confirm.check();
+   await customerName.fill('Test Customer Corrected');assert.equal(await confirm.isChecked(),false);
+   assert.equal(await a.locator('polyline').count(),1);assert.equal(await b.locator('polyline').count(),1);
+   assert.equal(await layout.getByRole('button',{name:'Οριστική καταχώρηση δελτίου'}).isEnabled(),false);
+   await techName.fill('Test Technician Corrected');
+   assert.equal(await a.locator('polyline').count(),1);assert.equal(await b.locator('polyline').count(),1);
+   await confirm.check();
    if(process.env.REPORTS_UI_SCREENSHOTS)await page.screenshot({path:process.env.REPORTS_UI_SCREENSHOTS+(mobile?'/mobile-sign.png':'/desktop-sign.png')});
    await layout.getByRole('button',{name:'Οριστική καταχώρηση δελτίου'}).click();await layout.getByText('Υπογεγραμμένο δελτίο',{exact:true}).waitFor();
    const popupPromise=page.waitForEvent('popup');await layout.getByRole('button',{name:'Εκτύπωση / PDF'}).click();const popup=await popupPromise;
