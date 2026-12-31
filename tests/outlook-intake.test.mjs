@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {liveConfig,requireLiveScheduler,connectionState,collectPage,processQueue,asRecord,classifyRecord,STATES,RETRY_LIMIT,promoteRecord} from '../lib/outlookIntakeCore.mjs';
-import {syncLive,intakeGraph,decideLive} from '../lib/outlookIntake.js';
+import {syncLive,intakeGraph,decideLive,IntakeStore} from '../lib/outlookIntake.js';
 import {PilotError} from '../lib/outlookPilotCore.mjs';
 const env={VERCEL_ENV:'production',VERCEL_GIT_COMMIT_REF:'main',OUTLOOK_LIVE_ENABLED:'true',OUTLOOK_LIVE_TENANT_ID:'11111111-1111-1111-1111-111111111111',OUTLOOK_LIVE_CLIENT_ID:'22222222-2222-2222-2222-222222222222',OUTLOOK_LIVE_CLIENT_SECRET:'fixture',OUTLOOK_LIVE_INTAKE_SHEET_ID:'separate-private-intake',OUTLOOK_LIVE_INTAKE_SHEET_TITLE:'Fixture Production Intake',GOOGLE_SHEET_ID:'separate-live-tickets',OUTLOOK_LIVE_MAILBOX:'support@example.test',OUTLOOK_LIVE_ADMIN_USERNAME:'ops',OUTLOOK_LIVE_TOKEN_KEY:Buffer.alloc(32,7).toString('base64'),COOKIE_SECRET:'fixture-not-a-real-cookie-secret-0000',GOOGLE_SERVICE_ACCOUNT_KEY:'dummy-test',OUTLOOK_LIVE_STORAGE_CREDENTIALS:'dummy-test',OUTLOOK_LIVE_ORIGIN:'https://trackmate.example.test',OUTLOOK_LIVE_AUTO_CREATE:'true',OUTLOOK_LIVE_WRITE_ENABLED:'true',OUTLOOK_LIVE_SCHEDULE_ENABLED:'true',OUTLOOK_LIVE_SCHEDULER_SECRET:'fixture-schedule-secret-32-characters'};
 const c=liveConfig(env),start='2026-01-01T10:00:00Z',end='2026-01-01T10:20:00Z',received='2026-01-01T10:01:00Z',scan={from:start,to:end};
@@ -99,4 +99,26 @@ test('rotated token persists before page fetching and reconnect state survives f
  assert.equal(f.rows[0].state,STATES.ready);assert.equal(f.tickets.length,0);
  await assert.rejects(syncLive(config,{storage:f.storage,exchange:async()=>{throw new PilotError('reconnect',409)},tickets:f.writer,now:()=>end}),/reconnect/);
  assert.equal((await f.storage.state()).needsReconnect,true);
+});
+
+test('queue status keeps old actionable requests visible despite a long history',async()=>{
+ const rows=[
+  {key:'old-review',state:STATES.review,subject:'old actionable',id:'graph-id'},
+  {key:'old-ready',state:STATES.ready},
+  {key:'retry',state:STATES.pending},
+  ...Array.from({length:220},(_,i)=>({key:'archived-'+i,state:STATES.nonTicket})),
+  {key:'created',state:STATES.created,ticketId:'TM-0042'},
+  {key:'linked',state:STATES.linked,ticketId:'TM-0042'},
+  {key:'excluded',state:STATES.excluded},
+ ];
+ const fake={c,metadata:async()=>[{title:'OUTLOOK_LIVE_QUEUE'}],rows:async()=>rows};
+ const summary=await IntakeStore.prototype.status.call(fake,{summary:true});
+ const full=await IntakeStore.prototype.status.call(fake);
+ assert.deepEqual(summary.counts,full.counts);
+ assert.equal(full.counts.non_ticket,220);
+ assert.equal(full.records.length,203);
+ assert.deepEqual(full.records.slice(0,3).map(r=>r.key),['retry','old-ready','old-review']);
+ assert.equal(full.records[3].key,'linked');
+ assert.equal(full.records[4].key,'created');
+ assert.equal(full.records.some(r=>r.key==='excluded'||'id' in r),false);
 });
