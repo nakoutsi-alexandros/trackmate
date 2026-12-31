@@ -42,7 +42,7 @@ export function useServiceReports(active,user){
     }catch(e){if(n===request.current)setError(e.message||'Δεν φορτώθηκαν τα δελτία.');}
   },[]);
   useEffect(()=>{if(active&&canAccess)reload();},[active,canAccess,reload]);
-  const update=(key,value)=>{if(locked||pending.current)return;setForm(f=>({...f,[key]:value}));if(key==='signerCustomer'||key==='signerTechnician'){setSignatures(s=>({...s,[key==='signerCustomer'?'customer':'technician']:[]}));setConfirmed(false);}setError('');};
+  const update=(key,value)=>{if(locked||pending.current)return;setForm(f=>({...f,[key]:value}));if(key==='signerCustomer'||key==='signerTechnician'){setConfirmed(false);}setError('');};
   const useTicket=t=>{
     if(!t)return;
     setForm(f=>({...f,ticketId:t.ticketId||'',customer:t.store||'',address:t.address||'',contact:t.contactName||'',phone:t.contactPhone||'',serial:t.serialNumber||'',product:t.model||'',problem:t.problem||t.subject||'',signerCustomer:t.contactName||''}));setError('');
@@ -188,13 +188,13 @@ export default function ServiceReportsPanel({model:m,tickets,inventory,stores}){
         <Section title="4. Παρατηρήσεις"><div className="sr-grid">{input('remarks',{wide:true,type:'textarea'})}{input('shipment',{wide:true})}</div></Section>
         <button className="sr-primary" onClick={m.review}>Έλεγχος στοιχείων και υπογραφές →</button>
       </>:<>
-        <div className="sr-review"><strong>Έλεγχος πριν την υπογραφή</strong><p>Επιβεβαίωσε ότι τα στοιχεία είναι σωστά. Αλλαγή στοιχείων ακυρώνει τις υπάρχουσες υπογραφές.</p><button className="sr-button" disabled={m.busy||m.locked} onClick={m.edit}>← Διόρθωση στοιχείων</button></div>
+        <div className="sr-review"><strong>Έλεγχος πριν την υπογραφή</strong><p>Επιβεβαίωσε ότι τα στοιχεία είναι σωστά. Διόρθωση των στοιχείων του δελτίου ακυρώνει τις υπάρχουσες υπογραφές.</p><button className="sr-button" disabled={m.busy||m.locked} onClick={m.edit}>← Διόρθωση στοιχείων</button></div>
         <Details data={m.form}/>
-        <Section title="5. Υπογραφές"><div className="sr-grid">
+        <Section title="5. Υπογραφές"><p className="sr-muted">Συμπλήρωσε τα ονόματα πριν ή μετά την υπογραφή. Αν αλλάξει ο υπογράφων, καθάρισε την αντίστοιχη υπογραφή.</p><div className="sr-grid">
           {input('signerTechnician',{required:true})}{input('signerCustomer',{required:true})}
           <SignaturePad label="Υπογραφή για την εταιρεία" value={m.signatures.technician} onChange={v=>m.setSignature('technician',v)} disabled={m.busy||m.locked}/>
           <SignaturePad label="Υπογραφή πελάτη" value={m.signatures.customer} onChange={v=>m.setSignature('customer',v)} disabled={m.busy||m.locked}/>
-        </div><label className="sr-confirm"><input type="checkbox" checked={m.confirmed} disabled={m.busy||m.locked} onChange={e=>m.setConfirmed(e.target.checked)}/> Επιβεβαιώνουμε το περιεχόμενο του δελτίου και τις υπογραφές.</label></Section>
+        </div><label className="sr-confirm"><input type="checkbox" checked={m.confirmed} disabled={m.busy||m.locked} onChange={e=>m.setConfirmed(e.target.checked)}/> Επιβεβαιώνουμε το περιεχόμενο του δελτίου, τα ονόματα και τις αντίστοιχες υπογραφές.</label></Section>
         <button className="sr-primary" disabled={m.busy||!m.confirmed||!m.signatures.technician.length||!m.signatures.customer.length} onClick={m.save}>{m.busy?'Αποθήκευση…':'Οριστική καταχώρηση δελτίου'}</button>
       </>):<>
         {m.selected?<><div className="sr-review"><strong>{m.selected.number} · {demo?'Δοκιμαστικό':'Υπογεγραμμένο'}</strong><div className="sr-actions"><button className="sr-button" onClick={m.clearSelected}>← Ιστορικό</button><button className="sr-primary" onClick={()=>{try{printReport(m.selected,demo);}catch(e){m.setError(e.message);}}}>Εκτύπωση / PDF</button></div></div><Details data={m.selected.details}/><Section title="Υπογεγραμμένο δελτίο"><div className="sr-grid">{['technician','customer'].map(k=><div key={k} className="sr-signature"><strong>{k==='technician'?m.selected.details.signerTechnician:m.selected.details.signerCustomer}</strong><svg className="sr-sign-pad" viewBox="0 0 600 200">{m.selected.signatures[k].map((s,i)=><polyline key={i} points={s.map(p=>p.join(',')).join(' ')} stroke="#182239" strokeWidth="3" fill="none" strokeLinecap="round" strokeLinejoin="round"/>)}</svg></div>)}</div></Section></>:
