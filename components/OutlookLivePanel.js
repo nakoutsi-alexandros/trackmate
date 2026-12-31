@@ -4,6 +4,12 @@ const LABELS = {
   review: 'Προς έλεγχο', ready: 'Έτοιμα για ticket', pending: 'Σε αναμονή',
   created: 'Δημιουργήθηκαν', linked: 'Συνδέθηκαν', non_ticket: 'Δεν είναι ticket',
 };
+const QUEUE_GROUPS = {
+  pending: { label: 'Εκκρεμότητες', states: ['review', 'ready', 'pending'] },
+  history: { label: 'Ιστορικό', states: ['created', 'linked', 'non_ticket'] },
+};
+const queueCount = (counts, states) => states.reduce((sum, state) =>
+  sum + (Number.isSafeInteger(counts?.[state]) && counts[state] > 0 ? counts[state] : 0), 0);
 const STATUS_CLASS = {
   review: 'st-missing', ready: 'st-new', pending: 'st-progress',
   created: 'st-progress', linked: 'st-closed', non_ticket: 'st-closed',
@@ -34,7 +40,7 @@ export function useOutlookLive(active) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [filter, setFilter] = useState('review');
+  const [filter, setFilter] = useState('pending');
   const working = useRef(false);
 
   const read = useCallback(async () => {
@@ -99,8 +105,7 @@ export function useOutlookBadge(active) {
         if (!response.ok) throw Error();
         const {counts} = await response.json();
         if (!counts || typeof counts !== 'object') throw Error();
-        const pending = ['review', 'ready', 'pending'].reduce((sum, state) =>
-          sum + (Number.isSafeInteger(counts[state]) && counts[state] > 0 ? counts[state] : 0), 0);
+        const pending = queueCount(counts, QUEUE_GROUPS.pending.states);
         if (!stopped) setCount(pending);
       } catch {
         // Keep the last known total through transient failures; a later
@@ -124,7 +129,9 @@ export function useOutlookBadge(active) {
 
 export default function OutlookLivePanel({ model, onBack, callbackError, authorized }) {
   const { data, error, busy, filter, setFilter, load, action } = model;
-  const records = data?.records?.filter(r => r.state === filter) || [];
+  const group = QUEUE_GROUPS[filter];
+  const records = data?.records?.filter(r => group.states.includes(r.state)) || [];
+  const total = queueCount(data?.counts, group.states);
   const connection = !data ? 'Έλεγχος σύνδεσης' : data.needsReconnect
     ? 'Χρειάζεται επανασύνδεση' : data.connected ? 'Συνδεδεμένο' : 'Μη συνδεδεμένο';
   const connectionClass = data?.connected && !data.needsReconnect ? 'st-new' : 'st-missing';
@@ -170,17 +177,19 @@ export default function OutlookLivePanel({ model, onBack, callbackError, authori
 
         <div className="outlook-queue-heading">
           <h2>Ουρά email</h2>
-          <p>Τα αμφίβολα αιτήματα και οι απαντήσεις παραμένουν προς έλεγχο. Εμφανίζονται έως 200 πρόσφατες καταχωρήσεις.</p>
         </div>
-        <div className="tk-stats outlook-stats">
-          {Object.entries(LABELS).map(([v, label]) => (
-            <button type="button" key={v} className={'tk-stat ' + STATUS_CLASS[v] + (filter === v ? ' active' : '')}
+        <div className="tk-segment outlook-tabs" role="group" aria-label="Ουρά email">
+          {Object.entries(QUEUE_GROUPS).map(([v, item]) => {
+            const count = queueCount(data?.counts, item.states);
+            return <button type="button" key={v}
+              className={'tk-seg ' + (v === 'pending' ? 'st-new' : 'st-closed') + (filter === v ? ' active' : '')}
               aria-pressed={filter === v} disabled={!data} onClick={() => setFilter(v)}>
-              <span className="tk-stat-num">{data ? (data.counts?.[v] || 0) : '—'}</span>
-              <span className="tk-stat-label">{label}</span>
-            </button>
-          ))}
+              <span>{item.label}</span>
+              <span className={v === 'pending' && count > 0 ? 'outlook-waiting-badge' : 'outlook-tab-count'}>{data ? count : '—'}</span>
+            </button>;
+          })}
         </div>
+        {data && total > records.length && <p className="outlook-limit">Εμφανίζονται {records.length} από {total} καταχωρήσεις.</p>}
         <div className="outlook-records" aria-live="polite">
           {records.map(r => <article className="tk-detail outlook-record" key={r.key}>
             <div className="tk-detail-head">
@@ -209,7 +218,7 @@ export default function OutlookLivePanel({ model, onBack, callbackError, authori
                 <button type="button" className="tk-btn primary" disabled={busy || data.busy} onClick={() => action('decide', {key:r.key, decision:'ticket'})}>Δημιουργία ticket</button>}
             </div>}
           </article>)}
-          {records.length === 0 && <div className="tk-empty">{!data ? (busy ? 'Φόρτωση…' : 'Δεν ήταν δυνατή η φόρτωση της ουράς.') : 'Δεν υπάρχουν καταχωρήσεις σε αυτήν την κατηγορία.'}</div>}
+          {records.length === 0 && <div className="tk-empty">{!data ? (busy ? 'Φόρτωση…' : 'Δεν ήταν δυνατή η φόρτωση της ουράς.') : (filter === 'pending' ? 'Δεν υπάρχουν εκκρεμή email.' : 'Δεν υπάρχουν καταχωρήσεις στο ιστορικό.')}</div>}
         </div>
       </>}
     </div>

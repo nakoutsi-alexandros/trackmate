@@ -4,6 +4,13 @@ const { createHmac } = require('node:crypto');
 // Run only against the isolated local fixture build; never against a deployed site.
 const base = 'http://127.0.0.1:3479';
 const sample = { connected:true, needsReconnect:false, cursor:'2026-12-30T09:00:00Z', lastSync:'2026-12-30T09:05:00Z', autoCreate:false, writeEnabled:false, busy:false, counts:{review:1,ready:1}, records:[{key:'a'.repeat(64),state:'review',subject:'Δοκιμή υποστήριξης',from:'fixture@example.invalid',receivedAt:'2026-12-30T09:03:00Z',reason:'reply_or_forward',fields:{store:'Δοκιμαστικό κατάστημα',problem:'Το CashDro δεν δέχεται χαρτονομίσματα.'}},{key:'b'.repeat(64),state:'ready',subject:'Δοκιμή πλήρους αίτησης',from:'fixture@example.invalid',receivedAt:'2026-12-30T09:04:00Z',fields:{store:'Δοκιμαστικό 2',problem:'Πρόβλημα ελέγχου'}}]};
+sample.records.push(...[
+ {state:'pending', subject:'Αναμονή ελέγχου'},
+ {state:'created', subject:'Δημιουργημένο αίτημα',ticketId:'TM-0042'},
+ {state:'linked', subject:'Συνδεδεμένο αίτημα',ticketId:'TM-0042'},
+ {state:'non_ticket',subject:'Άλλο email'},
+].map((r,i)=>({...r,key:String(i+3).repeat(64),from:'fixture@example.invalid',receivedAt:'2026-12-30T09:05:00Z',fields:{}})));
+sample.counts={review:1,ready:1,pending:1,created:1,linked:1,non_ticket:1};
 const user = role => ({username:'fixture',fullName:'Test User',role});
 const cookie = role => { const p=Buffer.from(JSON.stringify(user(role))).toString('base64url'); return p+'.'+createHmac('sha256','dev-only-insecure-secret-change-me').update(p).digest('base64url'); };
 (async()=>{
@@ -43,7 +50,27 @@ const cookie = role => { const p=Buffer.from(JSON.stringify(user(role))).toStrin
   assert(await layout.locator('.sb-item.active').innerText().then(x=>x.includes('Tickets')));
   assert.equal(await layout.getByRole('button',{name:'Δημιουργία ticket',exact:true}).count(),0);
   assert(await layout.getByText('Δοκιμαστικό κατάστημα',{exact:true}).isVisible());
-  await layout.getByRole('button',{name:/Έτοιμα για ticket/}).click(); await layout.getByText('Δοκιμή πλήρους αίτησης',{exact:true}).waitFor();
+  const tabs=layout.locator('.outlook-tabs');
+  assert.equal(await tabs.getByRole('button').count(),2);
+  const pending=tabs.getByRole('button',{name:/Εκκρεμότητες/});
+  const history=tabs.getByRole('button',{name:/Ιστορικό/});
+  assert.equal(await pending.getAttribute('aria-pressed'),'true');
+  await pending.getByText('3',{exact:true}).waitFor();
+  await history.getByText('3',{exact:true}).waitFor();
+  assert.equal(await layout.locator('.outlook-record').count(),3);
+  assert(await layout.getByText('Δοκιμή πλήρους αίτησης',{exact:true}).isVisible());
+  assert(await layout.getByText('Αναμονή ελέγχου',{exact:true}).isVisible());
+  assert.equal(await layout.getByText('Άλλο email',{exact:true}).count(),0);
+  await history.click();
+  await layout.getByText('Δημιουργημένο αίτημα',{exact:true}).waitFor();
+  assert.equal(await layout.locator('.outlook-record').count(),3);
+  assert(await layout.getByText('Συνδεδεμένο αίτημα',{exact:true}).isVisible());
+  const rejected=layout.locator('.outlook-record').filter({hasText:'Άλλο email'});
+  assert(await rejected.getByRole('button',{name:'Νέος έλεγχος'}).isVisible());
+  assert.equal(await layout.getByText('Δοκιμή πλήρους αίτησης',{exact:true}).count(),0);
+  await pending.click();
+  await layout.getByText('Δοκιμή πλήρους αίτησης',{exact:true}).waitFor();
+  assert.equal(await layout.locator('.outlook-record').count(),3);
   await layout.getByRole('button',{name:/Έλεγχος νέων email/}).click(); await p.waitForTimeout(300);
   assert.equal(d.calls.filter(x=>x[1]==='/api/outlook-live'&&x[0]==='POST').length,1);
   if (process.env.OUTLOOK_UI_SCREENSHOTS) await p.screenshot({path:process.env.OUTLOOK_UI_SCREENSHOTS+'/outlook-dark.png'});
@@ -69,6 +96,11 @@ const cookie = role => { const p=Buffer.from(JSON.stringify(user(role))).toStrin
   await m.page.goto(base+'/?tab=outlook'); await ml.getByText('Συνδεδεμένο',{exact:true}).waitFor();
   assert.equal(m.calls.filter(x=>x[1]==='/api/outlook-live'&&x[0]==='GET').length,1);
   assert(await ml.locator('.mob-nav-btn.active').innerText().then(x=>x.includes('Tickets')));
+  assert.equal(await ml.locator('.outlook-tabs').getByRole('button').count(),2);
+  await ml.locator('.outlook-tabs').getByRole('button',{name:/Ιστορικό/}).click();
+  await ml.getByText('Άλλο email',{exact:true}).waitFor();
+  await ml.locator('.outlook-tabs').getByRole('button',{name:/Εκκρεμότητες/}).click();
+  await ml.getByText('Δοκιμή πλήρους αίτησης',{exact:true}).waitFor();
   assert(await m.page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth+1),'mobile horizontal page overflow');
   if (process.env.OUTLOOK_UI_SCREENSHOTS) await m.page.screenshot({path:process.env.OUTLOOK_UI_SCREENSHOTS+'/outlook-mobile.png'});
   await ml.getByRole('button',{name:'← Tickets',exact:true}).click();
@@ -82,7 +114,7 @@ const cookie = role => { const p=Buffer.from(JSON.stringify(user(role))).toStrin
   assert.equal(await v.page.getByRole('button',{name:/Εισερχόμενα Outlook/}).count(),0);
   assert.equal(v.calls.filter(x=>x[1]==='/api/outlook-live').length,0);
   assert.equal(v.errors.length,0,v.errors.join('\n'));
-  console.log('PASS desktop/mobile, theme, one status read, no inventory on deep links, filter, single sync, error preservation, Tickets return, pending badge counts/zero/focus/mobile, viewer guard');
+  console.log('PASS desktop/mobile, theme, one status read, no inventory on deep links, two grouped tabs, counts, history recovery actions, single sync, error preservation, Tickets return, pending badge counts/zero/focus/mobile, viewer guard');
   await v.ctx.close();
  } finally {await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1)});

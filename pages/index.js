@@ -6122,10 +6122,12 @@ ${table}
         .outlook-timestamps strong, .outlook-field strong { font-size: 13px; font-weight: 600; color: var(--t1); overflow-wrap: anywhere; }
         .outlook-queue-heading { margin: 0 0 12px; }
         .outlook-queue-heading h2 { font-size: 16px; font-weight: 800; color: var(--t1); }
-        .outlook-queue-heading p { font-size: 12px; margin-top: 4px; color: var(--t3); line-height: 1.5; }
         .outlook-waiting-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 999px; background: #b91c1c; color: #fff; font-size: 11px; font-weight: 700; line-height: 1; }
-        .outlook-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-        .outlook-stats .tk-stat:disabled { cursor: default; opacity: .7; transform: none; }
+        .outlook-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 12px; }
+        .outlook-tabs .tk-seg { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 10px 6px; min-height: 42px; font-size: 13px; }
+        .outlook-tabs .tk-seg:disabled { cursor: default; opacity: .7; }
+        .outlook-tab-count { font-variant-numeric: tabular-nums; color: var(--t3); font-size: 11px; }
+        .outlook-limit { color: var(--t3); font-size: 12px; margin: 0 0 10px; }
         .outlook-records { display: grid; gap: 10px; }
         .outlook-record-title { min-width: 0; overflow-wrap: anywhere; }
         .outlook-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
@@ -6135,7 +6137,7 @@ ${table}
         .outlook-actions { gap: 8px; }
         @media (max-width: 760px) {
           .outlook-header { flex-wrap: wrap; }
-          .outlook-stats, .outlook-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+          .outlook-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
           .outlook-timestamps { grid-template-columns: 1fr; }
         }
         @media (max-width: 420px) {
